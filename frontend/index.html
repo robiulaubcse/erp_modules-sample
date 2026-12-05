@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <script>
+      (function() {
+        // 1. Filter console.error for benign Vite WebSocket HMR messages
+        var origConsoleError = console.error;
+        console.error = function() {
+          var args = Array.prototype.slice.call(arguments);
+          var str = args.map(function(a) { return (a && (a.stack || a.message)) || String(a); }).join(' ');
+          if (str.indexOf('WebSocket') !== -1 || str.indexOf('@vite/client') !== -1) {
+            return;
+          }
+          return origConsoleError.apply(console, args);
+        };
+
+        // 2. Intercept unhandled error & rejection events (including stale module chunk recovery)
+        window.addEventListener('error', function(event) {
+          var target = event && event.target;
+          if (target && target.tagName === 'SCRIPT' && target.src && target.src.indexOf('/assets/') !== -1) {
+            try {
+              var key = 'cutman_asset_reload';
+              var last = Number(sessionStorage.getItem(key) || '0');
+              if (!last || Date.now() - last > 15000) {
+                sessionStorage.setItem(key, String(Date.now()));
+                if ('serviceWorker' in navigator) {
+                  navigator.serviceWorker.getRegistrations().then(function(regs) {
+                    return Promise.all(regs.map(function(r) { return r.unregister(); }));
+                  }).finally(function() { window.location.reload(); });
+                } else {
+                  window.location.reload();
+                }
+                return;
+              }
+            } catch (e) {}
+          }
+          if (event && (
+            (typeof event.message === 'string' && (event.message.indexOf('WebSocket') !== -1 || event.message.indexOf('@vite/client') !== -1)) ||
+            (event.filename && event.filename.indexOf('@vite/client') !== -1) ||
+            (event.error && String(event.error).indexOf('WebSocket') !== -1)
+          )) {
+            event.stopImmediatePropagation && event.stopImmediatePropagation();
+            event.preventDefault && event.preventDefault();
+            return true;
+          }
+        }, true);
+
+        window.addEventListener('unhandledrejection', function(event) {
+          if (event && event.reason && (
+            String(event.reason).indexOf('WebSocket') !== -1 ||
+            String((event.reason && event.reason.stack) || '').indexOf('@vite/client') !== -1
+          )) {
+            event.stopImmediatePropagation && event.stopImmediatePropagation();
+            event.preventDefault && event.preventDefault();
+          }
+        }, true);
+
+        // 3. Stub Vite HMR WebSocket connection in containerized preview environment
+        if (window.WebSocket) {
+          var OrigWS = window.WebSocket;
+          window.WebSocket = function(url, protocols) {
+            if (protocols === 'vite-hmr' || (typeof url === 'string' && (url.indexOf('vite-hmr') !== -1 || url.indexOf('ais-dev') !== -1 || url.indexOf('@vite') !== -1))) {
+              return {
+                binaryType: 'blob',
+                bufferedAmount: 0,
+                extensions: '',
+                protocol: 'vite-hmr',
+                readyState: 3,
+                url: url,
+                onopen: null,
+                onclose: null,
+                onerror: null,
+                onmessage: null,
+                addEventListener: function() {},
+                removeEventListener: function() {},
+                dispatchEvent: function() { return false; },
+                send: function() {},
+                close: function() {}
+              };
+            }
+            return new OrigWS(url, protocols);
+          };
+          window.WebSocket.prototype = OrigWS.prototype;
+          window.WebSocket.CONNECTING = OrigWS.CONNECTING || 0;
+          window.WebSocket.OPEN = OrigWS.OPEN || 1;
+          window.WebSocket.CLOSING = OrigWS.CLOSING || 2;
+          window.WebSocket.CLOSED = OrigWS.CLOSED || 3;
+        }
+      })();
+    </script>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#0f172a" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="CUTMAN" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/pwa-192x192.png" />
+    <link rel="icon" type="image/png" sizes="512x512" href="/pwa-512x512.png" />
+    <link rel="shortcut icon" type="image/png" href="/pwa-192x192.png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta name="description" content="An end-to-end garment sample management system streamlining merchandiser requisitions, fabric store, cutting, sewing, wash, finishing, and buyer approvals." />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="CUTMAN" />
+    <meta property="og:title" content="CUTMAN" />
+    <meta property="og:description" content="An end-to-end garment sample management system streamlining merchandiser requisitions, fabric store, cutting, sewing, wash, finishing, and buyer approvals." />
+    <meta property="og:image" content="/pwa-512x512.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="CUTMAN" />
+    <meta name="twitter:description" content="An end-to-end garment sample management system streamlining merchandiser requisitions, fabric store, cutting, sewing, wash, finishing, and buyer approvals." />
+    <meta name="twitter:image" content="/pwa-512x512.png" />
+    <title>CUTMAN</title>
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "CUTMAN",
+        "applicationCategory": "BusinessApplication",
+        "operatingSystem": "All",
+        "description": "An end-to-end garment sample management system streamlining merchandiser requisitions, fabric store, cutting, sewing, wash, finishing, and buyer approvals."
+      }
+    </script>
+  </head>
+  <body class="bg-slate-950 text-slate-100 min-h-screen">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

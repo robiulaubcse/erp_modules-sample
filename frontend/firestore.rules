@@ -1,0 +1,449 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Helper functions
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // Check Firebase custom claims (e.g. set via Firebase Admin SDK)
+    function hasAdminClaim() {
+      return isSignedIn() && (
+        ('admin' in request.auth.token && request.auth.token.admin == true) ||
+        ('role' in request.auth.token && request.auth.token.role == 'ADMIN') ||
+        ('roles' in request.auth.token && request.auth.token.roles.hasAny(['ADMIN']))
+      );
+    }
+
+    function userDocExists() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function getUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        hasAdminClaim() ||
+        (userDocExists() && ('roles' in getUserData()) && getUserData().roles.hasAny(['ADMIN'])) ||
+        // Migration transition check preserving owner access
+        (request.auth.token.email != null && (
+          request.auth.token.email == 'frshafi.tex@gmail.com' ||
+          request.auth.token.email.lower() == 'frshafi.tex@gmail.com'
+        ))
+      );
+    }
+
+    function hasRole(role) {
+      return isSignedIn() && (
+        isAdmin() ||
+        (userDocExists() && ('roles' in getUserData()) && getUserData().roles.hasAny([role]))
+      );
+    }
+
+    function hasAnyRole(roles) {
+      return isSignedIn() && (
+        isAdmin() ||
+        (userDocExists() && ('roles' in getUserData()) && getUserData().roles.hasAny(roles))
+      );
+    }
+
+    function isPatternMaster() {
+      return isSignedIn() &&
+        !isAdmin() &&
+        userDocExists() &&
+        ('rolePreset' in getUserData()) &&
+        getUserData().rolePreset == 'P_MASTER';
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidPatternMaster(data) {
+      return data.keys().hasAll(['name', 'loginId', 'active']) &&
+        data.keys().hasOnly(['name', 'loginId', 'uid', 'aliases', 'active', 'createdAt', 'updatedAt']) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+        data.loginId is string && data.loginId.size() >= 1 && data.loginId.size() <= 100 &&
+        data.active is bool &&
+        (!('uid' in data) || data.uid == null || (data.uid is string && data.uid.size() <= 128)) &&
+        (!('aliases' in data) || (data.aliases is list && data.aliases.size() <= 10 && (data.aliases.size() == 0 || data.aliases[0] is string))) &&
+        (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64)) &&
+        (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    function isIEUser() {
+      return isSignedIn() && (
+        isAdmin() || (
+          userDocExists() &&
+          (('rolePreset' in getUserData() && getUserData().rolePreset == 'IE') ||
+           (!('rolePreset' in getUserData()) &&
+            ('roles' in getUserData()) &&
+            getUserData().roles.hasAll([
+              'MERCHANDISER',
+              'STORE',
+              'TRIM_ACCES',
+              'FABRIC_ISSUE',
+              'PLANNER',
+              'CUTTER',
+              'SEWING',
+              'WASH',
+              'FINISHING'
+            ])))
+        )
+      );
+    }
+
+    // Approved (non-PENDING) user check: includes Edit roles and view-only Guest roles
+    function isApprovedUser() {
+      return isSignedIn() && (
+        isAdmin() ||
+        (userDocExists() &&
+         !getUserData().roles.hasAny(['PENDING']) && (
+           (('roles' in getUserData()) &&
+            getUserData().roles.size() > 0 &&
+            getUserData().roles.hasAny([
+              'MERCHANDISER',
+              'STORE',
+              'TRIM_ACCES',
+              'FABRIC_ISSUE',
+              'PLANNER',
+              'CUTTER',
+              'SEWING',
+              'WASH',
+              'FINISHING'
+            ])) ||
+           (('viewOnlyRoles' in getUserData()) &&
+            getUserData().viewOnlyRoles.size() > 0 &&
+            getUserData().viewOnlyRoles.hasAny([
+              'MERCHANDISER',
+              'STORE',
+              'TRIM_ACCES',
+              'FABRIC_ISSUE',
+              'PLANNER',
+              'CUTTER',
+              'SEWING',
+              'WASH',
+              'FINISHING'
+            ]))
+         ))
+      );
+    }
+
+    // 1. Users collection:
+    // Signed-in user can read their own document; ADMIN can read and write all.
+    // User can create their own document ONLY with roles == ['PENDING'] (anti-self-promotion).
+    // Nobody except ADMIN can change roles or viewOnlyRoles.
+    match /users/{userId} {
+      allow read: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+
+      allow create: if isSignedIn() && (
+        isAdmin() ||
+        (request.auth.uid == userId &&
+         request.resource.data.roles == ['PENDING'] &&
+         !request.resource.data.roles.hasAny(['ADMIN']))
+      );
+
+      allow update: if isSignedIn() && (
+        isAdmin() ||
+        (request.auth.uid == userId &&
+         !request.resource.data.diff(resource.data).affectedKeys().hasAny(['roles', 'viewOnlyRoles', 'rolePreset']) &&
+         (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['mustChangePassword']) ||
+          (resource.data.mustChangePassword == true && request.resource.data.mustChangePassword == false)))
+      );
+
+      allow delete: if isAdmin();
+    }
+
+    // 1b. Pattern Masters roster collection (public to approved users, no PII):
+    // Synced by Admin so dynamic Pattern Masters appear immediately across all modules.
+    match /patternMasters/{masterId} {
+      allow read: if isApprovedUser();
+      allow create, update: if (isAdmin() || isIEUser()) && isValidId(masterId) && isValidPatternMaster(request.resource.data);
+      allow delete: if (isAdmin() || isIEUser()) && isValidId(masterId);
+    }
+
+    // 2. Orders collection:
+    // Read for any approved (non-PENDING) user; create for MERCHANDISER, ADMIN, IE;
+    // Delete for ADMIN, MERCHANDISER, IE;
+    // Update: ADMIN and IE have full administrative update access (including smv, manpower, master allocation, dates);
+    // Other order updates for MERCHANDISER, and scoped allocation/CAD fields for PLANNER and SEWING.
+    match /orders/{orderId} {
+      allow read: if isApprovedUser();
+
+      allow create: if (hasAnyRole(['MERCHANDISER', 'ADMIN']) || isIEUser()) && (
+        isAdmin() ||
+        isIEUser() ||
+        ((!('smv' in request.resource.data) || request.resource.data.smv == null) &&
+         (!('manpower' in request.resource.data) || request.resource.data.manpower == null))
+      );
+
+      allow delete: if isAdmin() || isIEUser() || hasRole('MERCHANDISER');
+
+      allow update: if isAdmin() || isIEUser() || (
+        hasRole('MERCHANDISER') &&
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['smv', 'manpower'])
+      ) || (
+        hasAnyRole(['PLANNER', 'SEWING']) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'allocatedMaster',
+          'allocatedMasterUid',
+          'sewingStartDate',
+          'sewingEndDate',
+          'sizeConsumption',
+          'consumptionYdsPerDzn',
+          'consumptionTotalYards',
+          'consumptionSubmitted',
+          'consumptionSubmittedAt',
+          'consumptionRemarks',
+          'masterWorkStatus',
+          'masterWorkStartedAt',
+          'masterWorkStartedBy',
+          'masterWorkStartedByUid',
+          'masterWorkCompletedAt',
+          'updatedAt',
+          'updatedBy'
+        ])
+      );
+
+      // Tech Pack & Supporting Documents subcollection:
+      // Strictly isolated: Admin & IE = all; Merchandiser = creator/authorized only; Master = assigned style only.
+      match /attachments/{attachmentId} {
+        allow read: if isSignedIn() && (
+          isAdmin() ||
+          isIEUser() ||
+          (hasRole('MERCHANDISER') && (
+            resource.data.associatedOrderCreatedBy == request.auth.uid ||
+            (('authorizedMerchandiserIds' in resource.data) &&
+              resource.data.authorizedMerchandiserIds.hasAny([request.auth.uid])) ||
+            (exists(/databases/$(database)/documents/orders/$(orderId)) &&
+              get(/databases/$(database)/documents/orders/$(orderId)).data.createdBy == request.auth.uid)
+          )) ||
+          ((hasRole('SEWING') ||
+            (userDocExists() && ('rolePreset' in getUserData()) && getUserData().rolePreset == 'P_MASTER')) && (
+            resource.data.associatedMasterUid == request.auth.uid ||
+            (userDocExists() && (
+              resource.data.associatedMasterName == getUserData().displayName ||
+              (('associatedMasterName' in resource.data) &&
+                resource.data.associatedMasterName != null &&
+                ('displayName' in getUserData()) &&
+                getUserData().displayName != null &&
+                resource.data.associatedMasterName.lower() == getUserData().displayName.lower())
+            )) ||
+            (exists(/databases/$(database)/documents/orders/$(orderId)) &&
+              userDocExists() &&
+              get(/databases/$(database)/documents/orders/$(orderId)).data.allocatedMaster == getUserData().displayName)
+          ))
+        );
+
+        allow create: if isSignedIn() &&
+          request.resource.data.associatedRequisitionId == orderId &&
+          request.resource.data.uploadedByUid == request.auth.uid &&
+          request.resource.data.fileSize > 0 &&
+          request.resource.data.fileSize <= 26214400 && (
+            isAdmin() ||
+            isIEUser() ||
+            (hasRole('MERCHANDISER') &&
+              exists(/databases/$(database)/documents/orders/$(orderId)) && (
+                get(/databases/$(database)/documents/orders/$(orderId)).data.createdBy == request.auth.uid ||
+                (('authorizedMerchandiserIds' in get(/databases/$(database)/documents/orders/$(orderId)).data) &&
+                  get(/databases/$(database)/documents/orders/$(orderId)).data.authorizedMerchandiserIds.hasAny([request.auth.uid]))
+              ))
+          );
+
+        allow update: if isSignedIn() && (
+          isAdmin() ||
+          isIEUser() ||
+          hasAnyRole(['MERCHANDISER', 'PLANNER'])
+        );
+
+        allow delete: if isSignedIn() && (
+          isAdmin() ||
+          isIEUser() ||
+          (hasRole('MERCHANDISER') && (
+            resource.data.associatedOrderCreatedBy == request.auth.uid ||
+            (('authorizedMerchandiserIds' in resource.data) &&
+              resource.data.authorizedMerchandiserIds.hasAny([request.auth.uid]))
+          ))
+        );
+      }
+    }
+
+    // 3. Rolls collection:
+    // Read for approved users; create/update for STORE, FABRIC_ISSUE, PLANNER, CUTTER, ADMIN, IE;
+    // Delete also allowed for MERCHANDISER, IE when cascading style/requisition deletion.
+    match /rolls/{rollId} {
+      allow read: if isApprovedUser();
+      allow create, update: if hasAnyRole(['STORE', 'FABRIC_ISSUE', 'PLANNER', 'CUTTER', 'ADMIN']) || isIEUser();
+      allow delete: if hasAnyRole(['STORE', 'FABRIC_ISSUE', 'PLANNER', 'CUTTER', 'MERCHANDISER', 'ADMIN']) || isIEUser();
+    }
+
+    // 4. Trims collection:
+    // Read for approved users; write for TRIM_ACCES, ADMIN, IE.
+    match /trims/{trimId} {
+      allow read: if isApprovedUser();
+      allow write: if hasAnyRole(['TRIM_ACCES', 'ADMIN']) || isIEUser();
+    }
+
+    // 5. CutPlans collection:
+    // Read for approved users; create for PLANNER, ADMIN, IE; delete for ADMIN, IE, PLANNER, MERCHANDISER.
+    // Update: ADMIN and IE have full administrative update access (including process stage timestamps & notes);
+    // Other updates by role: CUTTER for cutting fields, SEWING for sewing fields, WASH for wash fields,
+    // FINISHING for finishing fields, PLANNER for cut planning fields.
+    match /cutPlans/{planId} {
+      allow read: if isApprovedUser();
+
+      allow create: if hasAnyRole(['PLANNER', 'ADMIN']) || isIEUser();
+
+      allow delete: if isAdmin() || isIEUser() || hasAnyRole(['PLANNER', 'MERCHANDISER']);
+
+      allow update: if isAdmin() || isIEUser() || (
+        hasRole('PLANNER') &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'markerRatio',
+          'layCount',
+          'totalPlannedPcs',
+          'markerLength',
+          'consumption',
+          'rollAdjustments',
+          'rollEntries',
+          'totalPlies',
+          'status',
+          'mrnNo',
+          'rollIds',
+          'updatedAt',
+          'updatedBy'
+        ]) &&
+        request.resource.data.status in ['PLANNED', 'CANCELLED']
+      ) || (
+        hasRole('CUTTER') &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status',
+          'completedAt',
+          'rollAdjustments',
+          'rollConsumptions',
+          'rollEntries',
+          'totalPlies',
+          'totalPlannedPcs',
+          'markerLength',
+          'consumption',
+          'updatedAt',
+          'updatedBy'
+        ])
+      ) || (
+        hasRole('SEWING') &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'sewingStatus',
+          'sewingStartedAt',
+          'sewingCompletedAt',
+          'sewingStartedBy',
+          'sewingCompletedBy',
+          'sewingPausedAt',
+          'sewingPausedBy',
+          'sewingTotalPausedMs',
+          'sewingPauseHistory',
+          'updatedAt',
+          'updatedBy'
+        ])
+      ) || (
+        hasRole('WASH') &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'washStatus',
+          'washStartedAt',
+          'washCompletedAt',
+          'washStartedBy',
+          'washCompletedBy',
+          'updatedAt',
+          'updatedBy'
+        ])
+      ) || (
+        hasRole('FINISHING') &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'finishingStatus',
+          'finishingStartedAt',
+          'finishingCompletedAt',
+          'finishingStartedBy',
+          'finishingCompletedBy',
+          'updatedAt',
+          'updatedBy'
+        ])
+      );
+    }
+
+    // 6. StyleFeedbacks collection:
+    // Read for approved users; write for MERCHANDISER (excluding P_MASTER preset), ADMIN, IE.
+    match /styleFeedbacks/{feedbackId} {
+      allow read: if isApprovedUser();
+      allow write: if isAdmin() || isIEUser() || (
+        hasRole('MERCHANDISER') &&
+        (!userDocExists() || !('rolePreset' in getUserData()) || getUserData().rolePreset != 'P_MASTER')
+      );
+    }
+
+    // 7. Notifications collection:
+    // Masters (including P_MASTER preset & SEWING masters) strictly see & mark read/started ONLY their own assigned notifications.
+    // ADMIN, IE, and non-master MERCHANDISER / PLANNER manage requisition/assignment notifications.
+    match /notifications/{notificationId} {
+      allow read: if isSignedIn() && (
+        isAdmin() ||
+        isIEUser() ||
+        (!isPatternMaster() && hasAnyRole(['MERCHANDISER', 'PLANNER'])) ||
+        ((hasRole('SEWING') || isPatternMaster()) && (
+          resource.data.recipientUid == request.auth.uid ||
+          (userDocExists() && (
+            resource.data.recipientMaster == getUserData().displayName ||
+            (('recipientMaster' in resource.data) &&
+              resource.data.recipientMaster != null &&
+              (('displayName' in getUserData() && getUserData().displayName != null &&
+                resource.data.recipientMaster.lower() == getUserData().displayName.lower()) ||
+               ('loginSlug' in getUserData() && getUserData().loginSlug != null &&
+                resource.data.recipientMaster.lower() == getUserData().loginSlug.lower())))
+          ))
+        ))
+      );
+
+      allow create: if isSignedIn() && !isPatternMaster() && (hasAnyRole(['MERCHANDISER', 'PLANNER', 'ADMIN']) || isIEUser());
+
+      allow update: if isSignedIn() && (
+        isAdmin() ||
+        isIEUser() ||
+        (!isPatternMaster() && hasAnyRole(['MERCHANDISER', 'PLANNER'])) || (
+          (hasRole('SEWING') || isPatternMaster()) && (
+            resource.data.recipientUid == request.auth.uid ||
+            (userDocExists() && (
+              resource.data.recipientMaster == getUserData().displayName ||
+              (('recipientMaster' in resource.data) &&
+                resource.data.recipientMaster != null &&
+                (('displayName' in getUserData() && getUserData().displayName != null &&
+                  resource.data.recipientMaster.lower() == getUserData().displayName.lower()) ||
+                 ('loginSlug' in getUserData() && getUserData().loginSlug != null &&
+                  resource.data.recipientMaster.lower() == getUserData().loginSlug.lower())))
+            ))
+          ) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'read',
+            'readAt',
+            'workStatus',
+            'workStartedAt',
+            'workStartedBy',
+            'updatedAt'
+          ])
+        )
+      );
+
+      allow delete: if isSignedIn() && !isPatternMaster() && (hasAnyRole(['MERCHANDISER', 'PLANNER', 'ADMIN']) || isIEUser());
+    }
+
+    // 8. Test connection doc
+    match /test/{docId} {
+      allow read: if isSignedIn();
+    }
+
+    // Default deny all other documents
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

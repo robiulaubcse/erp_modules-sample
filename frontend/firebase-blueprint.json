@@ -1,0 +1,289 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "System user with role-based access",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string" },
+        "displayName": { "type": "string" },
+        "roles": { 
+          "type": "array", 
+          "items": { 
+            "type": "string", 
+            "enum": [
+              "MERCHANDISER", 
+              "STORE", 
+              "TRIM_ACCES", 
+              "FABRIC_ISSUE", 
+              "PLANNER", 
+              "CUTTER", 
+              "SEWING", 
+              "WASH", 
+              "FINISHING", 
+              "ADMIN", 
+              "PENDING"
+            ] 
+          }
+        },
+        "viewOnlyRoles": { "type": "array", "items": { "type": "string" } },
+        "rolePreset": {
+          "type": "string",
+          "enum": ["MERCHANDISER", "QC", "STORE", "GUEST", "P_MASTER", "IE"]
+        },
+        "loginSlug": { "type": "string" }
+      },
+      "required": ["uid", "email", "roles"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Production order details from Merchandiser",
+      "type": "object",
+      "properties": {
+        "poNumber": { "type": "string" },
+        "buyer": { "type": "string" },
+        "kam": { "type": "string", "description": "Key Account Manager assigned to the requisition" },
+        "styleCode": { "type": "string" },
+        "fabricType": { "type": "string" },
+        "washType": { "type": "string", "enum": ["WASH", "NON-WASH"] },
+        "sampleType": { "type": "string" },
+        "allocatedMaster": { "type": "string" },
+        "allocatedMasterUid": { "type": "string" },
+        "attachments": { "type": "array" },
+        "attachmentCount": { "type": "number" },
+        "masterWorkStatus": { "type": "string", "enum": ["NOT_STARTED", "IN_PROGRESS", "COMPLETED"] },
+        "masterWorkStartedAt": { "type": "string", "format": "date-time" },
+        "masterWorkStartedBy": { "type": "string" },
+        "masterWorkStartedByUid": { "type": "string" },
+        "masterWorkCompletedAt": { "type": "string", "format": "date-time" },
+        "authorizedMerchandiserIds": { "type": "array", "items": { "type": "string" } },
+        "targetQty": { "type": "number" },
+        "sizeBreakdown": { "type": "object" },
+        "sizeConsumption": { "type": "object" },
+        "deliveryDate": { "type": "string", "format": "date" },
+        "smv": { "type": "number" },
+        "manpower": { "type": "number" },
+        "sewingStartDate": { "type": "string" },
+        "sewingEndDate": { "type": "string" },
+        "status": { "type": "string", "enum": ["ACTIVE", "CANCELLED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string" }
+      },
+      "required": ["buyer", "styleCode", "targetQty"]
+    },
+    "OrderAttachment": {
+      "title": "Order Tech Pack Attachment",
+      "description": "Metadata for Tech Pack and supporting documents stored in central Google Drive (served via RBAC proxy)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "fileName": { "type": "string" },
+        "fileUrl": { "type": "string" },
+        "storagePath": { "type": "string" },
+        "storageProvider": { "type": "string", "enum": ["GOOGLE_DRIVE", "FIREBASE_STORAGE"] },
+        "driveFileId": { "type": "string" },
+        "driveFolderId": { "type": "string" },
+        "fileType": { "type": "string" },
+        "fileExtension": { "type": "string" },
+        "fileSize": { "type": "number" },
+        "uploadedBy": { "type": "string" },
+        "uploadedByUid": { "type": "string" },
+        "uploadedAt": { "type": "string", "format": "date-time" },
+        "associatedStyle": { "type": "string" },
+        "associatedRequisitionId": { "type": "string" }
+      },
+      "required": ["fileName", "storagePath", "fileType", "fileSize", "uploadedByUid", "associatedStyle", "associatedRequisitionId"]
+    },
+    "MasterNotification": {
+      "title": "Master Requisition Notification",
+      "description": "Persistent notification for Pattern Masters when requisitions or Tech Packs are assigned",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "type": { "type": "string", "enum": ["REQUISITION_ASSIGNED", "TECH_PACK_UPDATED"] },
+        "requisitionId": { "type": "string" },
+        "referenceNumber": { "type": "string" },
+        "styleCode": { "type": "string" },
+        "buyer": { "type": "string" },
+        "sampleType": { "type": "string" },
+        "targetQty": { "type": "number" },
+        "recipientMaster": { "type": "string" },
+        "recipientUid": { "type": "string" },
+        "hasDocuments": { "type": "boolean" },
+        "documentCount": { "type": "number" },
+        "message": { "type": "string" },
+        "read": { "type": "boolean" },
+        "readAt": { "type": "string" },
+        "workStatus": { "type": "string", "enum": ["PENDING", "IN_PROGRESS", "COMPLETED"] },
+        "workStartedAt": { "type": "string" },
+        "workStartedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["requisitionId", "styleCode", "recipientMaster", "read", "createdAt"]
+    },
+    "Roll": {
+      "title": "Fabric Roll",
+      "description": "Individual roll of fabric in inventory",
+      "type": "object",
+      "properties": {
+        "styleCode": { "type": "string" },
+        "orderId": { "type": "string" },
+        "supplierRollNo": { "type": "string" },
+        "factoryRollNo": { "type": "string" },
+        "currentYards": { "type": "number" },
+        "originalYards": { "type": "number" },
+        "width": { "type": "number" },
+        "shade": { "type": "string" },
+        "pattern": { "type": "string" },
+        "status": { "type": "string", "enum": ["AVAILABLE", "ISSUED", "CUT", "REMNANT"] },
+        "sampleType": { "type": "string" },
+        "parentRollId": { "type": "string" },
+        "receivedAt": { "type": "string", "format": "date-time" },
+        "location": { "type": "string" },
+        "storeBarcode": { "type": "string" },
+        "isShared": { "type": "boolean" },
+        "issueLines": { "type": "array" },
+        "sharedStyles": { "type": "array", "items": { "type": "string" } }
+      },
+      "required": ["factoryRollNo", "currentYards", "width", "shade", "status"]
+    },
+    "CutPlan": {
+      "title": "Cut Plan",
+      "description": "Optimization plan and batch workpiece for cutting and floor stages",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string" },
+        "mrnNo": { "type": "string" },
+        "rollIds": { "type": "array", "items": { "type": "string" } },
+        "rollEntries": { "type": "array" },
+        "rollConsumptions": { "type": "object" },
+        "markerRatio": { "type": "object" },
+        "layCount": { "type": "number" },
+        "totalPlannedPcs": { "type": "number" },
+        "markerLength": { "type": "number" },
+        "consumption": { "type": "number" },
+        "status": { "type": "string", "enum": ["PLANNED", "IN_PROGRESS", "COMPLETED", "CANCELLED"] },
+        "plannedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "completedAt": { "type": "string", "format": "date-time" },
+        "rollAdjustments": { "type": "object" },
+        "sewingStatus": { "type": "string", "enum": ["NOT_STARTED", "IN_PROGRESS", "PAUSED", "COMPLETED"] },
+        "sewingStartedAt": { "type": "string", "format": "date-time" },
+        "sewingStartedBy": { "type": "string" },
+        "sewingCompletedAt": { "type": "string", "format": "date-time" },
+        "sewingCompletedBy": { "type": "string" },
+        "sewingPausedAt": { "type": "string", "format": "date-time" },
+        "sewingPausedBy": { "type": "string" },
+        "sewingTotalPausedMs": { "type": "number" },
+        "sewingPauseHistory": { "type": "array" },
+        "washStatus": { "type": "string", "enum": ["NOT_STARTED", "IN_PROGRESS", "COMPLETED"] },
+        "washStartedAt": { "type": "string", "format": "date-time" },
+        "washStartedBy": { "type": "string" },
+        "washCompletedAt": { "type": "string", "format": "date-time" },
+        "washCompletedBy": { "type": "string" },
+        "finishingStatus": { "type": "string", "enum": ["NOT_STARTED", "IN_PROGRESS", "COMPLETED"] },
+        "finishingStartedAt": { "type": "string", "format": "date-time" },
+        "finishingStartedBy": { "type": "string" },
+        "finishingCompletedAt": { "type": "string", "format": "date-time" },
+        "finishingCompletedBy": { "type": "string" },
+        "lastAdminEditAt": { "type": "string", "format": "date-time" },
+        "lastAdminEditBy": { "type": "string" },
+        "lastAdminEditRemarks": { "type": "string" }
+      },
+      "required": ["orderId", "mrnNo", "rollIds", "markerRatio", "layCount", "status"]
+    },
+    "OrderTrims": {
+      "title": "Order Trims",
+      "description": "Trims and accessories receipt tracking per order",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string" },
+        "styleCode": { "type": "string" },
+        "poNumber": { "type": "string" },
+        "thread": { "type": "object" },
+        "zipper": { "type": "object" },
+        "poly": { "type": "object" },
+        "button": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string" }
+      },
+      "required": ["orderId", "styleCode"]
+    },
+    "PatternMaster": {
+      "title": "Pattern Master",
+      "description": "Public approved-user roster entry for Pattern Masters synced from staff accounts",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "loginId": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "uid": { "type": "string" },
+        "aliases": { "type": "array", "items": { "type": "string" } },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "loginId", "active"]
+    },
+    "StyleFeedback": {
+      "title": "Style Feedback",
+      "description": "Merchant feedback and buyer comments on completed styles",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string" },
+        "styleCode": { "type": "string" },
+        "poNumber": { "type": "string" },
+        "buyer": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED", "REVISION"] },
+        "feedbackNotes": { "type": "string" },
+        "buyerComments": { "type": "string" },
+        "merchantName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderId", "styleCode", "status"]
+    }
+  },
+  "firestore": {
+    "users": {
+      "schema": "User",
+      "description": "Registered users and their department roles"
+    },
+    "patternMasters": {
+      "schema": "PatternMaster",
+      "description": "Synced Pattern Master roster for allocation, notifications, reports, and dashboards"
+    },
+    "orders": {
+      "schema": "Order",
+      "description": "Merchandiser style orders"
+    },
+    "orders/{orderId}/attachments": {
+      "schema": "OrderAttachment",
+      "description": "Tech Pack and supporting document metadata linked to each order"
+    },
+    "notifications": {
+      "schema": "MasterNotification",
+      "description": "Master requisition and Tech Pack document assignment notifications"
+    },
+    "rolls": {
+      "schema": "Roll",
+      "description": "Inventory of physical fabric rolls"
+    },
+    "cutPlans": {
+      "schema": "CutPlan",
+      "description": "Cutting batches, MRN tickets, and floor progression"
+    },
+    "trims": {
+      "schema": "OrderTrims",
+      "description": "Trims and accessories tracking per order"
+    },
+    "styleFeedbacks": {
+      "schema": "StyleFeedback",
+      "description": "Merchant feedback and buyer comments on completed styles"
+    }
+  }
+}

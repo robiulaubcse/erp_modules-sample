@@ -1,0 +1,6 @@
+{
+  "name": "CUTMAN",
+  "description": "An end-to-end garment sample management system streamlining merchandiser requisitions, fabric store, cutting, sewing, wash, finishing, and buyer approvals.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
