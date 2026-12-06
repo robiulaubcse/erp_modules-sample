@@ -803,3 +803,169 @@ class AdminUserCreateAPITests(TestCase):
 
         self.assertEqual(response.status_code, 400)
         self.assertIn("login_slug", response.data)
+
+
+class AdminUserUpdateStatusAPITests(TestCase):
+
+    def setUp(self):
+        self.client = APIClient()
+
+        self.admin_role = Role.objects.get(code="ADMIN")
+        self.store_role = Role.objects.get(code="STORE")
+
+        self.admin = User.objects.create_user(
+            login_slug="updateadmin",
+            email="updateadmin@example.com",
+            display_name="Update Admin",
+            password="Cutman#Secure2026!",
+            must_change_password=False,
+        )
+
+        UserRoleAccess.objects.create(
+            user=self.admin,
+            role=self.admin_role,
+            permission=UserRoleAccess.Permission.EDIT,
+        )
+
+        self.user = User.objects.create_user(
+            login_slug="targetuser",
+            email="targetuser@example.com",
+            display_name="Target User",
+            password="Cutman#Secure2026!",
+            must_change_password=False,
+        )
+
+        UserRoleAccess.objects.create(
+            user=self.user,
+            role=self.store_role,
+            permission=UserRoleAccess.Permission.EDIT,
+        )
+
+        self.client.force_authenticate(user=self.admin)
+
+    def test_admin_can_update_user_profile(self):
+        response = self.client.patch(
+            f"/api/accounts/users/{self.user.id}/",
+            {
+                "display_name": "Updated Target User",
+                "login_slug": "updatedtarget",
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            200,
+            response.data,
+        )
+
+        self.user.refresh_from_db()
+
+        self.assertEqual(
+            self.user.display_name,
+            "Updated Target User",
+        )
+
+        self.assertEqual(
+            self.user.login_slug,
+            "updatedtarget",
+        )
+
+    def test_admin_cannot_assign_admin_preset(self):
+        response = self.client.patch(
+            f"/api/accounts/users/{self.user.id}/",
+            {"role_preset_code": "ADMIN"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+
+    def test_admin_cannot_remove_all_identifiers(self):
+        response = self.client.patch(
+            f"/api/accounts/users/{self.user.id}/",
+            {
+                "email": "",
+                "login_slug": "",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+
+    def test_admin_cannot_assign_duplicate_login_id(self):
+        response = self.client.patch(
+            f"/api/accounts/users/{self.user.id}/",
+            {"login_slug": self.admin.login_slug},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+
+    def test_regular_user_cannot_update_user(self):
+        self.client.force_authenticate(user=self.user)
+
+        response = self.client.patch(
+            f"/api/accounts/users/{self.admin.id}/",
+            {"display_name": "Unauthorized Change"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_admin_can_deactivate_user(self):
+        response = self.client.patch(
+            f"/api/accounts/users/{self.user.id}/status/",
+            {"is_active": False},
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            200,
+            response.data,
+        )
+
+        self.user.refresh_from_db()
+        self.assertFalse(self.user.is_active)
+
+    def test_admin_can_reactivate_user(self):
+        self.user.is_active = False
+        self.user.save()
+
+        response = self.client.patch(
+            f"/api/accounts/users/{self.user.id}/status/",
+            {"is_active": True},
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            200,
+            response.data,
+        )
+
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.is_active)
+
+    def test_admin_cannot_deactivate_self(self):
+        response = self.client.patch(
+            f"/api/accounts/users/{self.admin.id}/status/",
+            {"is_active": False},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+
+        self.admin.refresh_from_db()
+        self.assertTrue(self.admin.is_active)
+
+    def test_regular_user_cannot_change_user_status(self):
+        self.client.force_authenticate(user=self.user)
+
+        response = self.client.patch(
+            f"/api/accounts/users/{self.admin.id}/status/",
+            {"is_active": False},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 403)
