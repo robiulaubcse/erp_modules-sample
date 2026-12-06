@@ -1,6 +1,7 @@
 
 from datetime import date
 from decimal import Decimal
+from django.utils import timezone
 
 from django.test import TestCase
 from rest_framework.test import APIClient
@@ -193,3 +194,334 @@ class RollInwardAPITests(TestCase):
 
         self.assertEqual(response.status_code, 400)
         self.assertEqual(Roll.objects.count(), 0)
+
+
+    def test_search_by_factory_roll_no(self):
+        Roll.objects.create(
+            style_code="INV-STYLE-01",
+            factory_roll_no="SEARCH-001",
+            current_yards=100,
+            original_yards=100,
+            width=58,
+            received_at=timezone.now(),
+        )
+
+        self.client.force_authenticate(user=self.store)
+
+        response = self.client.get(
+            self.url,
+            {"search": "SEARCH-001"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.data), 1)
+
+    def test_filter_by_available_status(self):
+        Roll.objects.create(
+            style_code="INV-STYLE-01",
+            factory_roll_no="AVAILABLE-001",
+            current_yards=100,
+            original_yards=100,
+            width=58,
+            status=Roll.Status.AVAILABLE,
+            received_at=timezone.now(),
+        )
+
+        self.client.force_authenticate(user=self.store)
+
+        response = self.client.get(
+            self.url,
+            {"status": "AVAILABLE"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.data), 1)
+
+    def test_invalid_status_filter_is_rejected(self):
+        self.client.force_authenticate(user=self.store)
+
+        response = self.client.get(
+            self.url,
+            {"status": "INVALID"},
+        )
+
+        self.assertEqual(response.status_code, 400)
+
+    def create_roll(self, factory_roll_no="EDIT-FAC-001"):
+        return Roll.objects.create(
+            order=self.order,
+            style_code=self.order.style_code,
+            factory_roll_no=factory_roll_no,
+            current_yards=Decimal("120.50"),
+            original_yards=Decimal("120.50"),
+            width=Decimal("58.00"),
+            received_at=timezone.now(),
+        )
+
+    def test_store_edit_can_update_roll_metadata(self):
+        roll = self.create_roll()
+        self.client.force_authenticate(user=self.store)
+
+        response = self.client.patch(
+            f"{self.url}{roll.id}/",
+            {
+                "rack_location": "R2",
+                "shade": "Black",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        roll.refresh_from_db()
+        self.assertEqual(roll.rack_location, "R2")
+        self.assertEqual(roll.shade, "Black")
+
+    def test_store_view_only_cannot_edit_roll(self):
+        roll = self.create_roll()
+        self.client.force_authenticate(user=self.store_viewer)
+
+        response = self.client.patch(
+            f"{self.url}{roll.id}/",
+            {"rack_location": "R3"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_merchandiser_cannot_edit_roll(self):
+        roll = self.create_roll()
+        self.client.force_authenticate(user=self.merch)
+
+        response = self.client.patch(
+            f"{self.url}{roll.id}/",
+            {"rack_location": "R3"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_roll_yardage_cannot_be_changed_through_edit_api(self):
+        roll = self.create_roll()
+        self.client.force_authenticate(user=self.store)
+
+        response = self.client.patch(
+            f"{self.url}{roll.id}/",
+            {
+                "current_yards": "50.00",
+                "original_yards": "60.00",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        roll.refresh_from_db()
+        self.assertEqual(roll.current_yards, Decimal("120.50"))
+        self.assertEqual(roll.original_yards, Decimal("120.50"))
+
+        self.assertEqual(RollStockMovement.objects.count(), 0)
+
+    def test_duplicate_factory_roll_no_is_rejected_on_edit(self):
+        roll = self.create_roll("EDIT-FAC-001")
+        self.create_roll("EDIT-FAC-002")
+
+        self.client.force_authenticate(user=self.store)
+
+        response = self.client.patch(
+            f"{self.url}{roll.id}/",
+            {"factory_roll_no": "EDIT-FAC-002"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+
+        roll.refresh_from_db()
+        self.assertEqual(roll.factory_roll_no, "EDIT-FAC-001")
+
+    def test_roll_edit_rejects_style_without_active_order(self):
+        roll = self.create_roll()
+        self.client.force_authenticate(user=self.store)
+
+        response = self.client.patch(
+            f"{self.url}{roll.id}/",
+            {"style_code": "UNKNOWN-STYLE"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+
+        roll.refresh_from_db()
+        self.assertEqual(roll.style_code, "INV-STYLE-01")
+
+
+    def test_store_edit_can_increase_stock_with_audit(self):
+        roll = self.create_roll()
+        self.client.force_authenticate(user=self.store)
+
+        response = self.client.post(
+            f"{self.url}{roll.id}/stock-adjustment/",
+            {
+                "new_yards": "150.00",
+                "reason": "Physical measurement found additional fabric.",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        roll.refresh_from_db()
+        self.assertEqual(roll.current_yards, Decimal("150.00"))
+        self.assertEqual(roll.original_yards, Decimal("120.50"))
+
+        movement = RollStockMovement.objects.get()
+        self.assertEqual(
+            movement.movement_type,
+            RollStockMovement.MovementType.ADJUSTMENT,
+        )
+        self.assertEqual(movement.quantity_delta, Decimal("29.50"))
+        self.assertEqual(movement.before_yards, Decimal("120.50"))
+        self.assertEqual(movement.after_yards, Decimal("150.00"))
+        self.assertEqual(movement.actor, self.store)
+
+    def test_store_edit_can_decrease_stock_with_audit(self):
+        roll = self.create_roll()
+        self.client.force_authenticate(user=self.store)
+
+        response = self.client.post(
+            f"{self.url}{roll.id}/stock-adjustment/",
+            {
+                "new_yards": "100.00",
+                "reason": "Physical measurement found shortage.",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        roll.refresh_from_db()
+        self.assertEqual(roll.current_yards, Decimal("100.00"))
+
+        movement = RollStockMovement.objects.get()
+        self.assertEqual(movement.quantity_delta, Decimal("-20.50"))
+        self.assertEqual(movement.before_yards, Decimal("120.50"))
+        self.assertEqual(movement.after_yards, Decimal("100.00"))
+
+    def test_stock_adjustment_requires_reason(self):
+        roll = self.create_roll()
+        self.client.force_authenticate(user=self.store)
+
+        response = self.client.post(
+            f"{self.url}{roll.id}/stock-adjustment/",
+            {"new_yards": "100.00"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(RollStockMovement.objects.count(), 0)
+
+    def test_stock_adjustment_rejects_blank_reason(self):
+        roll = self.create_roll()
+        self.client.force_authenticate(user=self.store)
+
+        response = self.client.post(
+            f"{self.url}{roll.id}/stock-adjustment/",
+            {
+                "new_yards": "100.00",
+                "reason": "   ",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(RollStockMovement.objects.count(), 0)
+
+    def test_stock_adjustment_rejects_zero_yards(self):
+        roll = self.create_roll()
+        self.client.force_authenticate(user=self.store)
+
+        response = self.client.post(
+            f"{self.url}{roll.id}/stock-adjustment/",
+            {
+                "new_yards": "0",
+                "reason": "Invalid zero balance test.",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+
+        roll.refresh_from_db()
+        self.assertEqual(roll.current_yards, Decimal("120.50"))
+        self.assertEqual(RollStockMovement.objects.count(), 0)
+
+    def test_stock_adjustment_rejects_unchanged_yards(self):
+        roll = self.create_roll()
+        self.client.force_authenticate(user=self.store)
+
+        response = self.client.post(
+            f"{self.url}{roll.id}/stock-adjustment/",
+            {
+                "new_yards": "120.50",
+                "reason": "No actual change.",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(RollStockMovement.objects.count(), 0)
+
+    def test_store_view_only_cannot_adjust_stock(self):
+        roll = self.create_roll()
+        self.client.force_authenticate(user=self.store_viewer)
+
+        response = self.client.post(
+            f"{self.url}{roll.id}/stock-adjustment/",
+            {
+                "new_yards": "100.00",
+                "reason": "Permission test.",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 403)
+
+        roll.refresh_from_db()
+        self.assertEqual(roll.current_yards, Decimal("120.50"))
+        self.assertEqual(RollStockMovement.objects.count(), 0)
+
+    def test_merchandiser_cannot_adjust_stock(self):
+        roll = self.create_roll()
+        self.client.force_authenticate(user=self.merch)
+
+        response = self.client.post(
+            f"{self.url}{roll.id}/stock-adjustment/",
+            {
+                "new_yards": "100.00",
+                "reason": "Permission test.",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_admin_can_adjust_stock(self):
+        roll = self.create_roll()
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.post(
+            f"{self.url}{roll.id}/stock-adjustment/",
+            {
+                "new_yards": "140.00",
+                "reason": "Admin verified physical balance.",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        roll.refresh_from_db()
+        self.assertEqual(roll.current_yards, Decimal("140.00"))
+
+        movement = RollStockMovement.objects.get()
+        self.assertEqual(movement.actor, self.admin)

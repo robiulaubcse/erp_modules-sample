@@ -4,7 +4,7 @@ from rest_framework import serializers
 from orders.models import Order
 
 from .models import Roll
-
+from decimal import Decimal
 
 class RollSerializer(serializers.ModelSerializer):
     order_id = serializers.PrimaryKeyRelatedField(
@@ -122,3 +122,41 @@ class RollSerializer(serializers.ModelSerializer):
             attrs["original_yards"] = attrs["current_yards"]
 
         return attrs
+
+
+class RollUpdateSerializer(RollSerializer):
+    current_yards = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        read_only=True,
+    )
+
+    original_yards = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        read_only=True,
+    )
+
+
+
+class RollStockAdjustmentSerializer(serializers.Serializer):
+    new_yards = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        min_value=Decimal("0.01"),
+    )
+
+    reason = serializers.CharField(
+        required=True,
+        allow_blank=False,
+        trim_whitespace=True,
+        max_length=2000,
+    )
+
+    def validate_reason(self, value):
+        if not value.strip():
+            raise serializers.ValidationError(
+                "Adjustment reason is required."
+            )
+
+        return value.strip()
