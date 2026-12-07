@@ -207,6 +207,7 @@ class AdminAccessServiceTests(TestCase):
         )
 
 
+
 class PatternMasterServiceTests(TestCase):
 
     def setUp(self):
@@ -230,6 +231,16 @@ class PatternMasterServiceTests(TestCase):
         )
         self.user.refresh_from_db()
 
+    def get_aliases(self, master):
+        return set(
+            self.MasterAlias.objects.filter(
+                pattern_master=master
+            ).values_list(
+                "normalized_alias",
+                flat=True,
+            )
+        )
+
     def test_creates_custom_pattern_master(self):
         from .services import sync_pattern_master
 
@@ -241,6 +252,24 @@ class PatternMasterServiceTests(TestCase):
         self.assertEqual(master.login_id, "tanvir_login")
         self.assertTrue(master.active)
         self.assertFalse(master.is_builtin)
+
+    def test_creates_all_expected_aliases(self):
+        from .services import sync_pattern_master
+
+        self.assign_pattern_master_preset()
+
+        master = sync_pattern_master(self.user.id)
+
+        aliases = self.get_aliases(master)
+
+        self.assertEqual(
+            aliases,
+            {
+                "tanvir_login",
+                "tanvir user",
+                "tanviruser",
+            },
+        )
 
     def test_reuses_existing_alias(self):
         from .services import sync_pattern_master
@@ -266,11 +295,136 @@ class PatternMasterServiceTests(TestCase):
         self.assertEqual(result.user_id, self.user.id)
         self.assertTrue(result.is_builtin)
 
-        # No duplicate PatternMaster should be created.
         self.assertEqual(
             self.PatternMaster.objects.count(),
             count_before,
         )
+
+    def test_adds_aliases_when_existing_custom_master_is_updated(self):
+        from .services import sync_pattern_master
+
+        self.assign_pattern_master_preset()
+
+        master = sync_pattern_master(self.user.id)
+
+        self.user.login_slug = "new_tanvir_login"
+        self.user.display_name = "Tanvir Updated"
+        self.user.save(
+            update_fields=[
+                "login_slug",
+                "display_name",
+                "updated_at",
+            ]
+        )
+
+        updated_master = sync_pattern_master(self.user.id)
+
+        self.assertEqual(updated_master.id, master.id)
+        self.assertEqual(
+            updated_master.login_id,
+            "new_tanvir_login",
+        )
+        self.assertEqual(
+            updated_master.name,
+            "Tanvir Updated",
+        )
+
+        aliases = self.get_aliases(updated_master)
+
+        # Old aliases must remain.
+        self.assertIn("tanvir_login", aliases)
+
+        # New aliases must be added.
+        self.assertIn("new_tanvir_login", aliases)
+        self.assertIn("tanvir updated", aliases)
+        self.assertIn("tanvirupdated", aliases)
+
+    def test_builtin_master_canonical_identity_is_preserved(self):
+        from .services import sync_pattern_master
+
+        master = self.PatternMaster.objects.create(
+            name="Canonical Master",
+            login_id="canonical_login",
+            is_builtin=True,
+        )
+
+        self.user.login_slug = "canonical_login"
+        self.user.display_name = "Changed User Name"
+        self.user.save()
+
+        self.assign_pattern_master_preset()
+
+        result = sync_pattern_master(self.user.id)
+
+        result.refresh_from_db()
+
+        self.assertEqual(result.id, master.id)
+        self.assertEqual(result.name, "Canonical Master")
+        self.assertEqual(result.login_id, "canonical_login")
+        self.assertTrue(result.is_builtin)
+
+        aliases = self.get_aliases(result)
+
+        self.assertIn("canonical_login", aliases)
+        self.assertIn("canonical master", aliases)
+        self.assertIn("canonicalmaster", aliases)
+
+        # Built-in canonical identity must not be replaced
+        # by the user's changed display name.
+        self.assertNotIn("changed user name", aliases)
+
+    def test_rejects_ambiguous_login_id(self):
+        from .services import sync_pattern_master
+
+        master_one = self.PatternMaster.objects.create(
+            name="Master One",
+            login_id="master_one",
+        )
+
+        master_two = self.PatternMaster.objects.create(
+            name="Master Two",
+            login_id="master_two",
+        )
+
+        self.MasterAlias.objects.create(
+            pattern_master=master_one,
+            alias="tanvir_login",
+        )
+
+        self.MasterAlias.objects.create(
+            pattern_master=master_two,
+            alias="tanvir_login",
+        )
+
+        self.assign_pattern_master_preset()
+
+        with self.assertRaises(ValidationError):
+            sync_pattern_master(self.user.id)
+
+    def test_rejects_master_linked_to_another_user(self):
+        from .services import sync_pattern_master
+
+        other_user = User.objects.create_user(
+            login_slug="other_login",
+            display_name="Other User",
+            password="TestPassword123!",
+        )
+
+        master = self.PatternMaster.objects.create(
+            name="Already Linked Master",
+            login_id="already_linked",
+            user=other_user,
+        )
+
+        self.MasterAlias.objects.create(
+            pattern_master=master,
+            alias="tanvir_login",
+        )
+
+        self.assign_pattern_master_preset()
+
+        with self.assertRaises(ValidationError):
+            sync_pattern_master(self.user.id)
 
     def test_deactivates_custom_master_without_deleting(self):
         from .services import (
@@ -287,6 +441,7 @@ class PatternMasterServiceTests(TestCase):
 
         self.assertFalse(master.active)
         self.assertIsNone(master.user_id)
+
         self.assertTrue(
             self.PatternMaster.objects.filter(
                 pk=master.pk

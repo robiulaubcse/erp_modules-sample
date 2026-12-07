@@ -476,6 +476,58 @@ def set_user_active(user_id, enabled, actor_id=None):
 # PATTERN MASTER SYNCHRONIZATION
 # ============================================================
 
+def _build_pattern_master_aliases(name, login_id):
+    """
+    Generate aliases using the same rules as frontend
+    buildMasterAliases().
+
+    1. Login ID lowercase
+    2. Name lowercase
+    3. Name without dots
+    4. Name without spaces and dots
+
+    Existing aliases are never removed.
+    """
+
+    clean_name = (name or "").strip().lower()
+    clean_login_id = (login_id or "").strip().lower()
+
+    candidates = [
+        clean_login_id,
+        clean_name,
+        clean_name.replace(".", ""),
+        "".join(
+            char
+            for char in clean_name
+            if not char.isspace() and char != "."
+        ),
+    ]
+
+    return list(dict.fromkeys(
+        alias for alias in candidates if alias
+    ))[:10]
+
+
+def _add_pattern_master_aliases(master, name, login_id):
+    """
+    Add missing aliases without deleting existing aliases.
+    """
+
+    aliases = _build_pattern_master_aliases(
+        name,
+        login_id,
+    )
+
+    for alias in aliases:
+        MasterAlias.objects.get_or_create(
+            pattern_master=master,
+            normalized_alias=alias,
+            defaults={
+                "alias": alias,
+            },
+        )
+
+
 @transaction.atomic
 def sync_pattern_master(user_id):
     """
@@ -487,8 +539,13 @@ def sync_pattern_master(user_id):
         2. Exact Login ID
         3. Existing alias
 
-    Built-in records are never renamed or deactivated.
-    Existing aliases are preserved.
+    Rules:
+        - Built-in records are never renamed.
+        - Built-in Login IDs are never changed.
+        - Existing aliases are preserved.
+        - New aliases are added during synchronization.
+        - Ambiguous identities are rejected.
+        - One PatternMaster cannot be linked to multiple users.
     """
 
     user = User.objects.select_for_update().get(
@@ -509,7 +566,7 @@ def sync_pattern_master(user_id):
         )
 
     # --------------------------------------------------------
-    # Existing user link
+    # 1. Existing user link
     # --------------------------------------------------------
 
     linked_master = PatternMaster.objects.select_for_update().filter(
@@ -525,7 +582,6 @@ def sync_pattern_master(user_id):
             "updated_at",
         ]
 
-        # Never rename or change Login ID of built-in masters.
         if not linked_master.is_builtin:
             linked_master.name = user.display_name
             linked_master.login_id = login_id
@@ -539,10 +595,18 @@ def sync_pattern_master(user_id):
             update_fields=update_fields
         )
 
+        # Built-in canonical name/login remain unchanged.
+        # Current login ID is retained as an additional alias.
+        _add_pattern_master_aliases(
+            linked_master,
+            linked_master.name,
+            login_id,
+        )
+
         return linked_master
 
     # --------------------------------------------------------
-    # Match by Login ID
+    # 2. Match by exact Login ID
     # --------------------------------------------------------
 
     matching_ids = set(
@@ -555,7 +619,7 @@ def sync_pattern_master(user_id):
     )
 
     # --------------------------------------------------------
-    # Match by existing alias
+    # 3. Match by existing alias
     # --------------------------------------------------------
 
     matching_ids.update(
@@ -568,7 +632,7 @@ def sync_pattern_master(user_id):
     )
 
     # --------------------------------------------------------
-    # Ambiguous identity protection
+    # 4. Ambiguous identity protection
     # --------------------------------------------------------
 
     if len(matching_ids) > 1:
@@ -578,7 +642,7 @@ def sync_pattern_master(user_id):
         )
 
     # --------------------------------------------------------
-    # Reuse existing record
+    # 5. Reuse existing record
     # --------------------------------------------------------
 
     if matching_ids:
@@ -604,16 +668,27 @@ def sync_pattern_master(user_id):
 
         if not master.is_builtin:
             master.name = user.display_name
-            update_fields.append("name")
+            master.login_id = login_id
+
+            update_fields.extend([
+                "name",
+                "login_id",
+            ])
 
         master.save(
             update_fields=update_fields
         )
 
+        _add_pattern_master_aliases(
+            master,
+            master.name,
+            login_id,
+        )
+
         return master
 
     # --------------------------------------------------------
-    # Create new custom record
+    # 6. Create new custom record
     # --------------------------------------------------------
 
     master = PatternMaster.objects.create(
@@ -624,12 +699,10 @@ def sync_pattern_master(user_id):
         is_builtin=False,
     )
 
-    MasterAlias.objects.get_or_create(
-        pattern_master=master,
-        normalized_alias=login_id,
-        defaults={
-            "alias": login_id,
-        },
+    _add_pattern_master_aliases(
+        master,
+        user.display_name,
+        login_id,
     )
 
     return master
