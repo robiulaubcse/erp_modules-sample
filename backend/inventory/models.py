@@ -59,6 +59,13 @@ class Roll(models.Model):
         default=Status.AVAILABLE,
     )
     is_shared = models.BooleanField(default=False)
+    parent_roll = models.ForeignKey(
+        "self",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="remnant_rolls",
+    )
     shared_styles = models.JSONField(default=list, blank=True)
     reserved_by_plan = models.CharField(max_length=150, null=True, blank=True)
 

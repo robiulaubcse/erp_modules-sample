@@ -13,12 +13,26 @@ from .views import (
     AdminUserStatusView,
 )
 
+from .views import (
+    csrf_view,
+    PublicRegistrationView,
+    LoginView,
+    RefreshView,
+    LogoutView,
+    CurrentUserView,
+    PasswordChangeView,
+    AdminUserListView,
+    AdminUserDetailView,
+    AdminUserStatusView,
+)
 
 app_name = "accounts"
 
 
 urlpatterns = [
     path("csrf/", csrf_view, name="csrf"),
+
+    path("register/",PublicRegistrationView.as_view(),name="register",),
 
     path("login/", LoginView.as_view(), name="login"),
 

@@ -1,10 +1,12 @@
 
+from decimal import Decimal
+
 from rest_framework import serializers
 
 from orders.models import Order
 
 from .models import Roll
-from decimal import Decimal
+
 
 class RollSerializer(serializers.ModelSerializer):
     order_id = serializers.PrimaryKeyRelatedField(
@@ -14,11 +16,17 @@ class RollSerializer(serializers.ModelSerializer):
         allow_null=True,
     )
 
+    parent_roll_id = serializers.PrimaryKeyRelatedField(
+        source="parent_roll",
+        read_only=True,
+    )
+
     class Meta:
         model = Roll
         fields = [
             "id",
             "order_id",
+            "parent_roll_id",
             "style_code",
             "sample_type",
             "supplier_roll_no",
@@ -41,6 +49,7 @@ class RollSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = [
             "id",
+            "parent_roll_id",
             "original_yards",
             "status",
             "reserved_by_plan",
@@ -136,7 +145,6 @@ class RollUpdateSerializer(RollSerializer):
         decimal_places=2,
         read_only=True,
     )
-
 
 
 class RollStockAdjustmentSerializer(serializers.Serializer):

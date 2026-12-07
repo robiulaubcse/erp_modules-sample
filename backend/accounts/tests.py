@@ -969,3 +969,250 @@ class AdminUserUpdateStatusAPITests(TestCase):
         )
 
         self.assertEqual(response.status_code, 403)
+
+class PublicRegistrationAPITests(TestCase):
+
+    def setUp(self):
+        self.client = APIClient()
+
+        self.url = "/api/accounts/register/"
+
+        self.password = "Violet-River!7429-Cloud"
+
+    def test_register_with_email_only(self):
+        response = self.client.post(
+            self.url,
+            {
+                "email": "publicemail@example.com",
+                "display_name": "Public Email User",
+                "password": self.password,
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            201,
+            response.data,
+        )
+
+        user = User.objects.get(
+            email="publicemail@example.com"
+        )
+
+        self.assertEqual(
+            user.display_name,
+            "Public Email User",
+        )
+
+        self.assertIsNone(user.login_slug)
+        self.assertTrue(user.is_active)
+        self.assertFalse(user.must_change_password)
+        self.assertIsNone(user.role_preset)
+        self.assertTrue(user.check_password(self.password))
+
+        self.assertTrue(
+            UserRoleAccess.objects.filter(
+                user=user,
+                role__code="PENDING",
+                permission="VIEW",
+            ).exists()
+        )
+
+    def test_register_with_login_id_only(self):
+        response = self.client.post(
+            self.url,
+            {
+                "login_slug": "publicuser01",
+                "display_name": "Public Login User",
+                "password": self.password,
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            201,
+            response.data,
+        )
+
+        user = User.objects.get(
+            login_slug="publicuser01"
+        )
+
+        self.assertIsNone(user.email)
+        self.assertEqual(
+            user.display_name,
+            "Public Login User",
+        )
+
+        self.assertTrue(
+            UserRoleAccess.objects.filter(
+                user=user,
+                role__code="PENDING",
+            ).exists()
+        )
+
+    def test_register_with_email_and_login_id(self):
+        response = self.client.post(
+            self.url,
+            {
+                "email": "both@example.com",
+                "login_slug": "bothuser01",
+                "display_name": "Both Identifiers User",
+                "password": self.password,
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            201,
+            response.data,
+        )
+
+        user = User.objects.get(
+            login_slug="bothuser01"
+        )
+
+        self.assertEqual(
+            user.email,
+            "both@example.com",
+        )
+
+    def test_reject_registration_without_email_and_login_id(self):
+        response = self.client.post(
+            self.url,
+            {
+                "display_name": "Missing Identifier",
+                "password": self.password,
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            400,
+        )
+
+    def test_reject_duplicate_email(self):
+        User.objects.create_user(
+            email="duplicate@example.com",
+            display_name="Existing User",
+            password=self.password,
+        )
+
+        response = self.client.post(
+            self.url,
+            {
+                "email": "duplicate@example.com",
+                "display_name": "Duplicate User",
+                "password": self.password,
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            400,
+        )
+
+    def test_reject_duplicate_login_id(self):
+        User.objects.create_user(
+            login_slug="duplicateuser",
+            display_name="Existing User",
+            password=self.password,
+        )
+
+        response = self.client.post(
+            self.url,
+            {
+                "login_slug": "duplicateuser",
+                "display_name": "Duplicate User",
+                "password": self.password,
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            400,
+        )
+
+    def test_public_user_cannot_assign_admin_access(self):
+        response = self.client.post(
+            self.url,
+            {
+                "email": "attemptadmin@example.com",
+                "display_name": "Attempt Admin",
+                "password": self.password,
+                "role_preset_code": "ADMIN",
+                "roles": ["ADMIN"],
+                "is_staff": True,
+                "is_superuser": True,
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            201,
+            response.data,
+        )
+
+        user = User.objects.get(
+            email="attemptadmin@example.com"
+        )
+
+        user.refresh_from_db()
+
+        self.assertFalse(user.is_staff)
+        self.assertFalse(user.is_superuser)
+        self.assertIsNone(user.role_preset)
+
+        self.assertFalse(
+            UserRoleAccess.objects.filter(
+                user=user,
+                role__code="ADMIN",
+            ).exists()
+        )
+
+        self.assertTrue(
+            UserRoleAccess.objects.filter(
+                user=user,
+                role__code="PENDING",
+            ).exists()
+        )
+
+    def test_registered_user_can_login(self):
+        registration_response = self.client.post(
+            self.url,
+            {
+                "login_slug": "newloginuser",
+                "display_name": "New Login User",
+                "password": self.password,
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            registration_response.status_code,
+            201,
+        )
+
+        login_response = self.client.post(
+            "/api/accounts/login/",
+            {
+                "identifier": "newloginuser",
+                "password": self.password,
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            login_response.status_code,
+            200,
+            login_response.data,
+        )
+
+        self.assertIn("access", login_response.data)

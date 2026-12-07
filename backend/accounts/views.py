@@ -7,6 +7,17 @@ from django.views.decorators.csrf import (
     ensure_csrf_cookie,
 )
 
+from .serializers import (
+    LoginSerializer,
+    UserSerializer,
+    PasswordChangeSerializer,
+    PublicRegistrationSerializer,
+    AdminUserListSerializer,
+    AdminUserCreateSerializer,
+    AdminUserUpdateSerializer,
+    AdminUserStatusSerializer,
+)
+
 from django.db.models import Q
 from django.core.exceptions import ValidationError
 from rest_framework import status
@@ -66,6 +77,34 @@ def csrf_view(request):
     return JsonResponse({
         "detail": "CSRF cookie set."
     })
+
+
+@method_decorator(csrf_protect, name="dispatch")
+
+class PublicRegistrationView(APIView):
+    permission_classes = [AllowAny]
+    authentication_classes = []
+
+    def post(self, request):
+        serializer = PublicRegistrationSerializer(
+            data=request.data,
+        )
+
+        serializer.is_valid(raise_exception=True)
+
+        user = serializer.save()
+
+        return Response(
+            {
+                "detail": (
+                    "Registration successful. "
+                    "Your account is pending admin approval."
+                ),
+                "user": UserSerializer(user).data,
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
 
 
 @method_decorator(csrf_protect, name="dispatch")

@@ -54,23 +54,84 @@ class LoginSerializer(serializers.Serializer):
         return attrs
 
 
+
 class UserSerializer(serializers.ModelSerializer):
+
+    uid = serializers.SerializerMethodField()
+    displayName = serializers.CharField(
+        source="display_name",
+        read_only=True,
+    )
+    loginSlug = serializers.CharField(
+        source="login_slug",
+        read_only=True,
+        allow_null=True,
+    )
+    mustChangePassword = serializers.BooleanField(
+        source="must_change_password",
+        read_only=True,
+    )
+    rolePreset = serializers.CharField(
+        source="role_preset.code",
+        read_only=True,
+        allow_null=True,
+    )
+
+    roles = serializers.SerializerMethodField()
+    viewOnlyRoles = serializers.SerializerMethodField()
 
     class Meta:
         model = User
 
         fields = [
             "id",
+            "uid",
             "email",
             "login_slug",
+            "loginSlug",
             "display_name",
+            "displayName",
             "is_active",
             "must_change_password",
+            "mustChangePassword",
+            "role_preset",
+            "rolePreset",
+            "roles",
+            "viewOnlyRoles",
             "date_joined",
             "last_login",
         ]
 
         read_only_fields = fields
+
+    def get_uid(self, obj):
+        return str(obj.pk)
+
+    def get_roles(self, obj):
+        accesses = obj.role_accesses.select_related("role").all()
+
+        role_codes = [
+            access.role.code
+            for access in accesses
+            if (
+                access.permission == UserRoleAccess.Permission.EDIT
+                or access.role.code == "PENDING"
+            )
+        ]
+
+        return role_codes
+
+    def get_viewOnlyRoles(self, obj):
+        accesses = obj.role_accesses.select_related("role").all()
+
+        return [
+            access.role.code
+            for access in accesses
+            if (
+                access.permission == UserRoleAccess.Permission.VIEW
+                and access.role.code != "PENDING"
+            )
+        ]
 
 
 class PasswordChangeSerializer(serializers.Serializer):
@@ -115,6 +176,98 @@ class PasswordChangeSerializer(serializers.Serializer):
         validate_password(new_password, user)
 
         return attrs
+
+class PublicRegistrationSerializer(serializers.Serializer):
+
+    email = serializers.EmailField(
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+    )
+
+    login_slug = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+        max_length=150,
+        trim_whitespace=True,
+    )
+
+    display_name = serializers.CharField(
+        max_length=150,
+        trim_whitespace=True,
+    )
+
+    password = serializers.CharField(
+        write_only=True,
+        style={"input_type": "password"},
+    )
+
+    def validate_email(self, value):
+        value = (value or "").strip().lower() or None
+
+        if value:
+            if User.objects.filter(email__iexact=value).exists():
+                raise serializers.ValidationError(
+                    "This email is already in use."
+                )
+
+            if User.objects.filter(login_slug__iexact=value).exists():
+                raise serializers.ValidationError(
+                    "This email is already used as another user's Login ID."
+                )
+
+        return value
+
+    def validate_login_slug(self, value):
+        value = (value or "").strip().lower() or None
+
+        if value:
+            if User.objects.filter(login_slug__iexact=value).exists():
+                raise serializers.ValidationError(
+                    "This Login ID is already in use."
+                )
+
+            if User.objects.filter(email__iexact=value).exists():
+                raise serializers.ValidationError(
+                    "This Login ID is already used as another user's Email."
+                )
+
+        return value
+
+    def validate(self, attrs):
+        email = attrs.get("email")
+        login_slug = attrs.get("login_slug")
+
+        if not email and not login_slug:
+            raise serializers.ValidationError({
+                "email": (
+                    "At least one of Email or Login ID is required."
+                )
+            })
+
+        password = attrs.get("password")
+        validate_password(password)
+
+        return attrs
+
+    @transaction.atomic
+    def create(self, validated_data):
+        user = User.objects.create_user(
+            email=validated_data.get("email"),
+            login_slug=validated_data.get("login_slug"),
+            display_name=validated_data["display_name"],
+            password=validated_data["password"],
+            is_active=True,
+            must_change_password=False,
+        )
+
+        # Public registration always receives PENDING access.
+        # Client-submitted roles or permissions are never used.
+        apply_role_preset(user.id, "PENDING")
+
+        return user
+
 
 
 class AdminUserRoleAccessSerializer(serializers.ModelSerializer):
