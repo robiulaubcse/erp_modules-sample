@@ -36,6 +36,23 @@ class AccountsAuthenticationTests(TestCase):
             format="json",
         )
 
+    def authenticate_user(self):
+        login_response = self.login()
+
+        self.assertEqual(
+            login_response.status_code,
+            200,
+            login_response.data,
+        )
+
+        access = login_response.data["access"]
+
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f"Bearer {access}"
+        )
+
+        return access
+
     def test_login_with_email(self):
         response = self.client.post(
             "/api/accounts/login/",
@@ -143,31 +160,48 @@ class AccountsAuthenticationTests(TestCase):
 
         self.assertEqual(refresh_response.status_code, 401)
 
-    def test_user_must_change_password_before_using_me(self):
+    def test_user_must_change_password_can_access_me(self):
         self.user.must_change_password = True
         self.user.save()
 
-        login_response = self.login()
-        access = login_response.data["access"]
-
-        self.client.credentials(
-            HTTP_AUTHORIZATION=f"Bearer {access}"
-        )
+        self.authenticate_user()
 
         response = self.client.get("/api/accounts/me/")
 
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(
+            response.data["must_change_password"]
+        )
+
+    def test_user_must_change_password_cannot_access_orders(self):
+        self.user.must_change_password = True
+        self.user.save()
+
+        self.authenticate_user()
+
+        response = self.client.get("/api/orders/")
+
         self.assertEqual(response.status_code, 403)
+
+    def test_user_must_change_password_can_logout(self):
+        self.user.must_change_password = True
+        self.user.save()
+
+        self.authenticate_user()
+
+        response = self.client.post(
+            "/api/accounts/logout/",
+            {},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
 
     def test_user_can_access_password_change_endpoint(self):
         self.user.must_change_password = True
         self.user.save()
 
-        login_response = self.login()
-        access = login_response.data["access"]
-
-        self.client.credentials(
-            HTTP_AUTHORIZATION=f"Bearer {access}"
-        )
+        self.authenticate_user()
 
         response = self.client.post(
             "/api/accounts/password-change/",
@@ -180,17 +214,13 @@ class AccountsAuthenticationTests(TestCase):
         )
 
         self.assertEqual(response.status_code, 200)
-        self.assertFalse(
-            User.objects.get(pk=self.user.pk).must_change_password
-        )
+
+        self.user.refresh_from_db()
+
+        self.assertFalse(self.user.must_change_password)
 
     def test_password_change_rejects_wrong_current_password(self):
-        login_response = self.login()
-        access = login_response.data["access"]
-
-        self.client.credentials(
-            HTTP_AUTHORIZATION=f"Bearer {access}"
-        )
+        self.authenticate_user()
 
         response = self.client.post(
             "/api/accounts/password-change/",
@@ -205,12 +235,7 @@ class AccountsAuthenticationTests(TestCase):
         self.assertEqual(response.status_code, 400)
 
     def test_password_change_rejects_mismatched_passwords(self):
-        login_response = self.login()
-        access = login_response.data["access"]
-
-        self.client.credentials(
-            HTTP_AUTHORIZATION=f"Bearer {access}"
-        )
+        self.authenticate_user()
 
         response = self.client.post(
             "/api/accounts/password-change/",
@@ -225,12 +250,7 @@ class AccountsAuthenticationTests(TestCase):
         self.assertEqual(response.status_code, 400)
 
     def test_new_password_works_after_password_change(self):
-        login_response = self.login()
-        access = login_response.data["access"]
-
-        self.client.credentials(
-            HTTP_AUTHORIZATION=f"Bearer {access}"
-        )
+        self.authenticate_user()
 
         response = self.client.post(
             "/api/accounts/password-change/",
@@ -256,6 +276,56 @@ class AccountsAuthenticationTests(TestCase):
         )
 
         self.assertEqual(new_login_response.status_code, 200)
+
+    def test_pending_user_can_access_me(self):
+        pending_role = Role.objects.get(code="PENDING")
+
+        UserRoleAccess.objects.create(
+            user=self.user,
+            role=pending_role,
+            permission=UserRoleAccess.Permission.VIEW,
+        )
+
+        self.authenticate_user()
+
+        response = self.client.get("/api/accounts/me/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("PENDING", response.data["roles"])
+
+    def test_pending_user_cannot_access_orders(self):
+        pending_role = Role.objects.get(code="PENDING")
+
+        UserRoleAccess.objects.create(
+            user=self.user,
+            role=pending_role,
+            permission=UserRoleAccess.Permission.VIEW,
+        )
+
+        self.authenticate_user()
+
+        response = self.client.get("/api/orders/")
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_pending_user_can_logout(self):
+        pending_role = Role.objects.get(code="PENDING")
+
+        UserRoleAccess.objects.create(
+            user=self.user,
+            role=pending_role,
+            permission=UserRoleAccess.Permission.VIEW,
+        )
+
+        self.authenticate_user()
+
+        response = self.client.post(
+            "/api/accounts/logout/",
+            {},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
 
 
 class CutmanAdminPermissionTests(TestCase):

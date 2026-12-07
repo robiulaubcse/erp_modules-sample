@@ -4,7 +4,7 @@ from django.shortcuts import get_object_or_404
 
 from rest_framework import generics
 from rest_framework.exceptions import PermissionDenied, ValidationError
-from rest_framework.permissions import IsAuthenticated
+from accounts.permissions import CanUseAccountAPI
 from rest_framework.response import Response
 
 from orders.models import Order
@@ -16,7 +16,7 @@ from .serializers import OrderTrimsSerializer
 
 class OrderTrimsDetailView(generics.RetrieveUpdateAPIView):
     serializer_class = OrderTrimsSerializer
-    permission_classes = [IsAuthenticated]
+    permission_classes = [CanUseAccountAPI]
     lookup_url_kwarg = "order_id"
 
     def check_view_permission(self):

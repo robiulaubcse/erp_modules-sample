@@ -8,7 +8,7 @@ from django.utils import timezone
 
 from rest_framework import status
 from rest_framework.exceptions import PermissionDenied, ValidationError
-from rest_framework.permissions import IsAuthenticated
+from accounts.permissions import CanUseAccountAPI
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -31,7 +31,7 @@ from .services import (
 
 
 class CutPlanCreateView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [CanUseAccountAPI]
 
     def post(self, request):
         if not can_create_cut_plan(request.user):
@@ -285,7 +285,7 @@ class CutPlanCreateView(APIView):
 
 
 class CutPlanStartView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [CanUseAccountAPI]
 
     def post(self, request, plan_id):
 
@@ -332,7 +332,7 @@ class CutPlanStartView(APIView):
 
 
 class CutPlanCompleteView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [CanUseAccountAPI]
 
     def post(self, request, plan_id):
 
@@ -599,7 +599,7 @@ class CutPlanCompleteView(APIView):
 
 
 class CutPlanCompleteView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [CanUseAccountAPI]
 
     def post(self, request, plan_id):
 

@@ -8,7 +8,7 @@ from django.utils import timezone
 
 from rest_framework import generics
 from rest_framework.exceptions import PermissionDenied, ValidationError
-from rest_framework.permissions import IsAuthenticated
+from accounts.permissions import CanUseAccountAPI
 from rest_framework.response import Response
 
 from orders.services import has_order_permission, is_order_admin
@@ -23,7 +23,7 @@ from .serializers import (
 
 class RollListCreateView(generics.ListCreateAPIView):
     serializer_class = RollSerializer
-    permission_classes = [IsAuthenticated]
+    permission_classes = [CanUseAccountAPI]
 
     def check_store_view_permission(self):
         user = self.request.user
@@ -103,7 +103,7 @@ class RollListCreateView(generics.ListCreateAPIView):
 
 class RollDetailView(generics.RetrieveUpdateAPIView):
     queryset = Roll.objects.select_related("order").all()
-    permission_classes = [IsAuthenticated]
+    permission_classes = [CanUseAccountAPI]
     lookup_field = "pk"
 
     def get_serializer_class(self):
@@ -144,7 +144,7 @@ class RollDetailView(generics.RetrieveUpdateAPIView):
 
 class RollStockAdjustmentView(generics.GenericAPIView):
     serializer_class = RollStockAdjustmentSerializer
-    permission_classes = [IsAuthenticated]
+    permission_classes = [CanUseAccountAPI]
 
     def post(self, request, pk):
         user = request.user

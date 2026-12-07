@@ -6,7 +6,7 @@ from django.utils import timezone
 
 from rest_framework import status
 from rest_framework.exceptions import PermissionDenied, ValidationError
-from rest_framework.permissions import IsAuthenticated
+from accounts.permissions import CanUseAccountAPI
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -89,7 +89,7 @@ def serialize_sewing_plan(plan):
 # ============================================================
 
 class SewingPlanListView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [CanUseAccountAPI]
 
     def get(self, request):
         if not can_view_sewing(request.user):
@@ -115,7 +115,7 @@ class SewingPlanListView(APIView):
 # ============================================================
 
 class SewingActionView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [CanUseAccountAPI]
 
     ACTIONS = {
         "start": start_sewing,
@@ -173,7 +173,7 @@ class SewingActionView(APIView):
 # ============================================================
 
 class SewingAdminEditView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [CanUseAccountAPI]
 
     def patch(self, request, plan_id):
         if not can_admin_edit_stage(request.user):
