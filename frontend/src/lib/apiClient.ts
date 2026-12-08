@@ -90,15 +90,71 @@ function getAuthHeaders(): Record<string, string> {
     : {};
 }
 
+// Extract readable error messages from Django REST Framework responses.
+function extractApiError(data: unknown): string | null {
+  if (typeof data === "string" && data.trim()) {
+    return data;
+  }
+
+  if (!data || typeof data !== "object") {
+    return null;
+  }
+
+  const errors = data as Record<string, unknown>;
+
+  // General API errors
+  for (const key of [
+    "detail",
+    "message",
+    "non_field_errors",
+  ]) {
+    const value = errors[key];
+
+    if (typeof value === "string" && value.trim()) {
+      return value;
+    }
+
+    if (Array.isArray(value)) {
+      const messages = value.filter(
+        (item): item is string =>
+          typeof item === "string" && item.trim().length > 0
+      );
+
+      if (messages.length > 0) {
+        return messages.join(" ");
+      }
+    }
+  }
+
+  // Field-specific validation errors
+  for (const [field, value] of Object.entries(errors)) {
+    if (Array.isArray(value)) {
+      const messages = value.filter(
+        (item): item is string =>
+          typeof item === "string" && item.trim().length > 0
+      );
+
+      if (messages.length > 0) {
+        return messages.join(" ");
+      }
+    }
+
+    if (typeof value === "string" && value.trim()) {
+      return value;
+    }
+  }
+
+  return null;
+}
+
 async function parseResponse<T>(
   response: Response
 ): Promise<T> {
-  const data = await response.json().catch(() => null);
+  const data: unknown = await response.json().catch(() => null);
 
   if (!response.ok) {
     const message =
-      data?.detail ||
-      data?.message ||
+      extractApiError(data) ||
       `Request failed (${response.status})`;
 
     throw new Error(message);

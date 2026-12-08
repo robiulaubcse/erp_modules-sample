@@ -1,36 +1,20 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { 
-  onAuthStateChanged, 
-  User as FirebaseUser
-} from 'firebase/auth';
-import { 
-  collection, 
-  doc, 
-  getDoc, 
-  setDoc, 
-  onSnapshot,
-  query,
-  orderBy,
-  where,
+import {
+  collection,
+  doc,
   getDocs,
-  deleteDoc,
-  updateDoc,
-  writeBatch
+  writeBatch,
 } from 'firebase/firestore';
-import { 
-  auth, 
-  db, 
-  OperationType, 
-  handleFirestoreError,
-  signInWithEmailAndPassword,
-  createUserWithEmailAndPassword,
-  signInAnonymously,
-  signOut,
-  updatePassword,
-  reauthenticateWithCredential,
-  EmailAuthProvider
-} from './lib/firebase';
-import { User, Role, Order, Roll, CutPlan, MASTER_ACCOUNTS_MAP, MASTER_CREDENTIALS, ROLE_PRESETS, detectUserRolePreset } from './types';
+import { db } from './lib/firebase';
+import {
+  apiLogin,
+  apiRestoreSession,
+  apiLogout,
+  apiRequest,
+} from './lib/apiClient';
+import type { ApiUser } from './lib/apiClient';
+import { ROLE_PRESETS, detectUserRolePreset } from './types';
+import type { User, Role, Roll } from './types';
 import { 
   LayoutDashboard, 
   Package, 
@@ -90,9 +74,22 @@ import { isIEUser } from './types';
 import { findLegacyTargetRollsToDelete } from './lib/inventoryCleanupHelpers';
 import { isOnline, useFirestoreOfflineState } from './lib/offlineSync';
 
+function mapApiUserToAppUser(apiUser: ApiUser): User {
+  return {
+    uid: apiUser.uid,
+    email: apiUser.email || '',
+    displayName: apiUser.displayName || 'User',
+    roles: (apiUser.roles || []) as Role[],
+    viewOnlyRoles: (apiUser.viewOnlyRoles || []) as Role[],
+    rolePreset: (apiUser.rolePreset || undefined) as User['rolePreset'],
+    mustChangePassword: Boolean(apiUser.mustChangePassword),
+    loginSlug: apiUser.loginSlug || undefined,
+  };
+}
+
 export default function App() {
   const offlineState = useFirestoreOfflineState();
-  const [user, setUser] = useState<FirebaseUser | null>(null);
+  const [user, setUser] = useState<ApiUser | null>(null);
   const [appUser, setAppUser] = useState<User | null>(null);
   const { masterAccounts: dynamicMasterAccounts } = useDynamicMasters(appUser);
   const [loading, setLoading] = useState(true);
@@ -137,7 +134,6 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [sidebarHoverOpen, setSidebarHoverOpen] = useState(false);
   const [sidebarTriggerMode, setSidebarTriggerMode] = useState<'pinned' | 'hover'>('pinned');
-  const [useEmail, setUseEmail] = useState(true);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showLoginPassword, setShowLoginPassword] = useState(false);
@@ -325,36 +321,42 @@ export default function App() {
   }, [showChangePasswordModal, showUserMenu, showModuleSelector]);
 
   useEffect(() => {
-    // Safety timer: ensures the visual applet never gets stuck on the loading spinner
-    const timer = setTimeout(() => {
-      setLoading(false);
-    }, 2500);
+    let active = true;
 
-    let unsubscribe = () => {};
-    if (auth) {
-      try {
-        unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
+    // Keep a safety timeout so the login screen is not blocked indefinitely.
+    const timer = setTimeout(() => {
+      if (active) setLoading(false);
+    }, 10000);
+
+    apiRestoreSession()
+      .then((apiUser) => {
+        if (!active) return;
+        if (apiUser) {
+          setUser(apiUser);
+          setAppUser(mapApiUserToAppUser(apiUser));
+        } else {
+          setUser(null);
+          setAppUser(null);
+        }
+      })
+      .catch((error) => {
+        if (!active) return;
+        console.warn('Could not restore Django session:', error);
+        setUser(null);
+        setAppUser(null);
+      })
+      .finally(() => {
+        if (active) {
           clearTimeout(timer);
-          setUser(firebaseUser);
-          if (!firebaseUser) {
-            setAppUser(null);
-            setLoading(false);
-          }
-        });
-      } catch (authErr) {
-        console.warn("Could not attach auth listener:", authErr);
-        setLoading(false);
-      }
-    } else {
-      setLoading(false);
-    }
+          setLoading(false);
+        }
+      });
 
     return () => {
+      active = false;
       clearTimeout(timer);
-      unsubscribe();
     };
   }, []);
-
 
 
   const legacyCleanupDoneRef = useRef<string | null>(null);
@@ -385,57 +387,7 @@ export default function App() {
     })();
   }, [appUser]);
 
-  useEffect(() => {
-    if (!user) return;
 
-    if (!db) {
-      setLoading(false);
-      return;
-    }
-
-    setLoading(true);
-
-    const userDocRef = doc(db, 'users', user.uid);
-
-    const unsubscribeDoc = onSnapshot(userDocRef, (userDoc) => {
-      if (userDoc.exists()) {
-        const userData = { ...userDoc.data(), uid: user.uid } as User;
-        const isMasterAdminEmail = user.email?.toLowerCase() === 'frshafi.tex@gmail.com' || user.email?.toLowerCase().includes('admin');
-        if (isMasterAdminEmail && !userData.roles?.includes('ADMIN')) {
-          userData.roles = Array.from(new Set([...(userData.roles || []), 'ADMIN' as Role]));
-          setDoc(userDocRef, { roles: userData.roles }, { merge: true }).catch(console.error);
-        }
-        setAppUser(userData);
-      } else {
-        const isMasterAdminEmail = user.email?.toLowerCase() === 'frshafi.tex@gmail.com' || user.email?.toLowerCase().includes('admin');
-        if (isMasterAdminEmail) {
-          const ownerAdmin: User = {
-            uid: user.uid,
-            email: user.email,
-            displayName: user.displayName || 'Super Admin',
-            roles: ['ADMIN', 'MERCHANDISER', 'PLANNER', 'STORE', 'CUTTER', 'SEWING', 'WASH', 'FINISHING'],
-            viewOnlyRoles: [],
-            mustChangePassword: false
-          };
-          setDoc(userDocRef, ownerAdmin).catch(console.error);
-          setAppUser(ownerAdmin);
-        } else {
-          setAppUser(null);
-        }
-      }
-      setLoading(false);
-    }, (error) => {
-      console.error("Error watching user profile document in real-time:", error);
-      try {
-        handleFirestoreError(error, OperationType.GET, `users/${user.uid}`);
-      } catch (e) {
-        // Safe logging
-      }
-      setLoading(false);
-    });
-
-    return () => unsubscribeDoc();
-  }, [user]);
 
   // Open deep-linked requisition (?reqId=) after refresh or fresh sign-in
   useEffect(() => {
@@ -511,105 +463,43 @@ export default function App() {
   }, []);
 
 
-  const getCanonicalLoginId = (input: string): string => {
-    const cleanInput = input.trim().toLowerCase();
-    if (!cleanInput) return input;
-    const compactInput = cleanInput.replace(/[\s._-]+/g, '');
-    for (const master of MASTER_CREDENTIALS) {
-      if (master.loginId.toLowerCase() === cleanInput) return master.loginId;
-      if (master.name.toLowerCase() === cleanInput) return master.loginId;
-      if (master.name.toLowerCase().replace(/[\s._-]+/g, '') === compactInput) return master.loginId;
-      if (
-        master.aliases.some(
-          a => a.toLowerCase() === cleanInput || a.toLowerCase().replace(/[\s._-]+/g, '') === compactInput
-        )
-      ) {
-        return master.loginId;
-      }
-    }
-    return input;
-  };
+
 
   const handleEmailLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setSigningIn(true);
     setAuthError(null);
+
     try {
-      const trimmed = email.trim();
-      const lower = trimmed.toLowerCase();
-      
-      const firebasePassword = password.length < 6 ? `${password}_bclsec` : password;
-
-      if (lower.includes('@')) {
-        await signInWithEmailAndPassword(auth, lower, firebasePassword);
-      } else {
-        const directSlug = lower.replace(/\s+/g, '').replace(/[^a-z0-9_.-]/g, '');
-        const directEmail = `${directSlug}@local.app`;
-        const canonicalId = getCanonicalLoginId(lower).replace(/\s+/g, '').replace(/[^a-z0-9_.-]/g, '');
-        const canonicalEmail = `${canonicalId}@local.app`;
-
-        try {
-          await signInWithEmailAndPassword(auth, directEmail, firebasePassword);
-        } catch (primaryErr: any) {
-          const canFallbackToAlias =
-            canonicalEmail !== directEmail &&
-            (primaryErr?.code === 'auth/invalid-credential' ||
-              primaryErr?.code === 'auth/user-not-found' ||
-              primaryErr?.code === 'auth/wrong-password');
-          if (!canFallbackToAlias) {
-            throw primaryErr;
-          }
-          await signInWithEmailAndPassword(auth, canonicalEmail, firebasePassword);
-        }
-      }
-    } catch (error: any) {
-      const isExpectedCredentialError =
-        error?.code === 'auth/invalid-credential' ||
-        error?.code === 'auth/wrong-password' ||
-        error?.code === 'auth/user-not-found' ||
-        error?.code === 'auth/invalid-email';
-
-      if (isExpectedCredentialError) {
-        console.warn("Login attempt rejected:", error?.code || error?.message);
-      } else {
-        console.error("Email login failed:", error);
-      }
-
-      if (error.code === 'auth/operation-not-allowed') {
-        setAuthError("Email/Password authentication is not enabled in Firebase Console (Authentication -> Sign-in method).");
-      } else if (
-        error.code === 'auth/invalid-credential' || 
-        error.code === 'auth/wrong-password' || 
-        error.code === 'auth/user-not-found'
-      ) {
-        const isLocalId = !email.trim().includes('@');
-        setAuthError(
-          isLocalId
-            ? "Incorrect username or password. Make sure this staff/Pattern Master account has already been created in Admin Panel -> Staff Roster and check your password."
-            : "Incorrect email or password. Please verify your credentials."
-        );
-      } else if (error.code === 'auth/invalid-email') {
-        setAuthError("Please enter a valid username or email address.");
-      } else if (error.code === 'auth/too-many-requests') {
-        setAuthError("This account has been temporarily locked due to too many failed login attempts. Please try again later.");
-      } else {
-        setAuthError("Incorrect username or password. Please verify your credentials.");
-      }
+      const identifier = email.trim();
+      const apiUser = await apiLogin(identifier, password);
+      setUser(apiUser);
+      setAppUser(mapApiUserToAppUser(apiUser));
+      setPassword('');
+    } catch (error: unknown) {
+      console.warn('Django login failed:', error);
+      const message =
+        error instanceof Error ? error.message : 'Incorrect username or password.';
+      setAuthError(message || 'Incorrect username or password. Please verify your credentials.');
     } finally {
       setSigningIn(false);
     }
   };
 
   const handleLogout = async () => {
+    setShowUserMenu(false);
     try {
-      setShowUserMenu(false);
+      await apiLogout();
+    } catch (error) {
+      console.error('Django logout failed:', error);
+    } finally {
       setUser(null);
       setAppUser(null);
-      if (auth) {
-        await signOut(auth);
-      }
-    } catch (error) {
-      console.error("Logout failed:", error);
+      setPassword('');
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      setActiveTab('DASHBOARD');
     }
   };
 
@@ -618,6 +508,14 @@ export default function App() {
     setPwError(null);
     setPwSuccess(null);
 
+    if (!currentPassword) {
+      setPwError('Please enter your current password.');
+      return;
+    }
+    if (currentPassword === newPassword) {
+      setPwError('New password cannot be the same as your current password. Please choose a different password.');
+      return;
+    }
     if (newPassword.length < 6) {
       setPwError('New password must be at least 6 characters long.');
       return;
@@ -629,50 +527,21 @@ export default function App() {
 
     setPwSubmitting(true);
     try {
-      const firebaseNewPass = newPassword.length < 6 ? `${newPassword}_bclsec` : newPassword;
+      await apiRequest('/accounts/password-change/', {
+        method: 'POST',
+        body: JSON.stringify({
+          current_password: currentPassword,
+          new_password: newPassword,
+          confirm_new_password: confirmPassword,
+        }),
+      });
 
-      // 1. Update Firebase Auth credential if currentUser exists
-      if (auth && auth.currentUser) {
-        try {
-          await updatePassword(auth.currentUser, firebaseNewPass);
-        } catch (authErr: any) {
-          if (authErr.code === 'auth/requires-recent-login') {
-            if (!currentPassword) {
-              setPwError('Firebase requires you to enter your Current Password to re-authenticate this update.');
-              setPwSubmitting(false);
-              return;
-            }
-            const userEmail = auth.currentUser.email || (user?.email ? user.email : '');
-            if (userEmail) {
-              const currentFbPass = currentPassword.length < 6 ? `${currentPassword}_bclsec` : currentPassword;
-              const cred = EmailAuthProvider.credential(userEmail, currentFbPass);
-              await reauthenticateWithCredential(auth.currentUser, cred);
-              await updatePassword(auth.currentUser, firebaseNewPass);
-            }
-          } else {
-            throw authErr;
-          }
-        }
-      }
-
-      // 2. Update Firestore user document
-      const targetUid = user?.uid || appUser?.uid;
-      if (db && targetUid) {
-        try {
-          const userDocRef = doc(db, 'users', targetUid);
-          await updateDoc(userDocRef, {
-            mustChangePassword: false,
-            updatedAt: new Date().toISOString()
-          });
-        } catch (dbErr) {
-          console.warn("Could not sync user document:", dbErr);
-        }
-      }
-
-      // 3. Update in-memory user state
-      if (appUser) {
-        setAppUser(prev => prev ? ({ ...prev, mustChangePassword: false }) : null);
-      }
+      setAppUser((prev) => prev ? { ...prev, mustChangePassword: false } : null);
+      setUser((prev) => prev ? {
+        ...prev,
+        must_change_password: false,
+        mustChangePassword: false,
+      } : null);
 
       setPwSuccess('Password updated successfully! Next time you sign in, please use your new password.');
       setTimeout(() => {
@@ -683,42 +552,19 @@ export default function App() {
         setPwSuccess(null);
         setPwError(null);
       }, 1600);
-    } catch (err: any) {
-      console.error("Password update failed:", err);
-      if (err.code === 'auth/wrong-password' || err.code === 'auth/invalid-credential') {
-        setPwError('The current password you entered is incorrect.');
-      } else if (err.code === 'auth/weak-password') {
-        setPwError('New password is too weak. Please enter at least 6 characters.');
-      } else {
-        setPwError(err.message || 'Failed to update password. Please try again.');
-      }
+    } catch (error: unknown) {
+      console.error('Django password update failed:', error);
+      setPwError(
+        error instanceof Error
+          ? error.message
+          : 'Failed to update password. Please verify your current password and try again.'
+      );
     } finally {
       setPwSubmitting(false);
     }
   };
 
-  const handleSelectRole = async (role: Role) => {
-    if (!user) return;
-    setSigningIn(true);
-    setAuthError(null);
-    const userData: User = {
-      uid: user.uid,
-      email: user.email || '',
-      displayName: user.displayName || 'User',
-      roles: ['PENDING'], // All new users start as PENDING
-    };
 
-    try {
-      await setDoc(doc(db, 'users', user.uid), userData);
-      setAppUser(userData);
-      setActiveTab('PENDING' as any); // Use custom tab for pending
-    } catch (error: any) {
-      console.error("Role selection failed:", error);
-      setAuthError("Failed to select department: " + (error?.message || "Please try again."));
-    } finally {
-      setSigningIn(false);
-    }
-  };
 
   if (loading) {
     return (
@@ -838,9 +684,7 @@ export default function App() {
     );
   }
 
-  if (!appUser || showModuleSelector) {
-    const isNewUser = !appUser;
-    
+  if (showModuleSelector) {
     // Filter available modules based on user roles
     const availableModules = [
       { id: 'DASHBOARD', name: 'Tracking Dashboard', icon: Activity, desc: 'Interactive style & batch progress overview' },
@@ -855,8 +699,6 @@ export default function App() {
       { id: 'FINISHING', name: 'Finishing Status', icon: FinishingIcon, desc: 'Start and end garment finishing' },
       ...(appUser?.roles?.includes('ADMIN') ? [{ id: 'ADMIN', name: 'Administrator', icon: Shield, desc: 'System-wide management' }] : []),
     ].filter(module => {
-      // If it's a completely new user with no profile, show everything so they can pick their initial role
-      if (isNewUser) return true;
       if (module.id === 'DASHBOARD') return true;
       if (appUser.roles?.includes('ADMIN')) return true;
       // If they have a profile, only show modules they have access to (either edit or view-only)
@@ -880,12 +722,10 @@ export default function App() {
         <div className="max-w-2xl w-full">
           <div className="text-center mb-6 sm:mb-8">
             <h2 className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tighter uppercase mb-2">
-              {isNewUser ? 'Select Your Department' : 'Switch Department'}
+              Switch Department
             </h2>
             <p className="text-slate-500 font-medium text-sm">
-              {isNewUser 
-                ? 'Choose your functional area to access the relevant tools.' 
-                : 'Move to a different authorized area of the production line.'}
+Move to a different authorized area of the production line.
             </p>
           </div>
           
@@ -905,12 +745,8 @@ export default function App() {
                 whileTap={{ scale: 0.98 }}
                 disabled={signingIn}
                 onClick={() => {
-                  if (isNewUser) {
-                    handleSelectRole(role.id as Role);
-                  } else {
-                    setActiveTab(role.id as Role);
-                    setShowModuleSelector(false);
-                  }
+                  setActiveTab(role.id as Role);
+                  setShowModuleSelector(false);
                 }}
                 className={`bg-white p-5 sm:p-8 rounded-2xl sm:rounded-3xl border-2 transition-all text-left shadow-sm hover:shadow-xl group relative overflow-hidden ${signingIn ? 'opacity-50 grayscale' : 'border-slate-100 hover:border-brand-accent'}`}
               >
@@ -931,7 +767,7 @@ export default function App() {
             ))}
           </div>
 
-          {!isNewUser && availableModules.length === 0 && (
+          {availableModules.length === 0 && (
              <div className="bg-amber-50 border border-amber-200 p-8 rounded-3xl text-center">
                 <Shield className="mx-auto text-amber-500 mb-4" size={40} />
                 <p className="text-amber-800 font-bold uppercase tracking-tight">No Active Permissions</p>
@@ -940,14 +776,12 @@ export default function App() {
           )}
 
           <div className="mt-12 text-center flex flex-col gap-4 items-center">
-            {!isNewUser && (
-              <button 
-                onClick={() => setShowModuleSelector(false)}
-                className="text-indigo-600 hover:text-indigo-800 font-bold text-xs uppercase tracking-widest transition-colors flex items-center gap-2"
-              >
-                <ArrowLeft size={14} /> Back to current view
-              </button>
-            )}
+            <button 
+              onClick={() => setShowModuleSelector(false)}
+              className="text-indigo-600 hover:text-indigo-800 font-bold text-xs uppercase tracking-widest transition-colors flex items-center gap-2"
+            >
+              <ArrowLeft size={14} /> Back to current view
+            </button>
             <button 
               onClick={handleLogout}
               className="text-slate-400 hover:text-rose-500 font-bold text-xs uppercase tracking-widest transition-colors flex items-center gap-2"
@@ -1489,7 +1323,7 @@ export default function App() {
                   <div>
                     <h3 className="text-base font-black text-slate-900 uppercase tracking-tight">Change Password</h3>
                     <p className="text-xs text-slate-500 font-medium">
-                      {appUser?.displayName || 'Account'} ({appUser?.loginSlug || (user?.email?.toLowerCase().endsWith('@local.app') ? user.email.split('@')[0] : user?.email)})
+                      {appUser?.displayName || 'Account'} ({appUser?.loginSlug || (user?.email?.toLowerCase().endsWith('@local.app') ? user?.email?.split('@')[0] : user?.email)})
                     </p>
                   </div>
                 </div>
@@ -1524,11 +1358,12 @@ export default function App() {
 
                 <div>
                   <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-                    Current Password <span className="text-slate-400 font-normal lowercase">(if re-auth required)</span>
+                    Current Password <span className="text-rose-500">*</span>
                   </label>
                   <div className="relative">
                     <input
                       type={showCurrentPw ? 'text' : 'password'}
+                      required
                       value={currentPassword}
                       onChange={(e) => setCurrentPassword(e.target.value)}
                       placeholder="Enter current password"

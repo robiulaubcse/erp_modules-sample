@@ -5,7 +5,23 @@ from rest_framework import serializers
 
 from orders.models import Order
 
-from .models import Roll
+from .models import Roll, RollIssueLine
+
+
+class RollIssueLineSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = RollIssueLine
+        fields = [
+            "id",
+            "style_code",
+            "reference_no",
+            "planned_yards",
+            "issued_by",
+            "issued_at",
+            "cut_plan_id",
+            "is_cut",
+        ]
+        read_only_fields = fields
 
 
 class RollSerializer(serializers.ModelSerializer):
@@ -21,12 +37,18 @@ class RollSerializer(serializers.ModelSerializer):
         read_only=True,
     )
 
+    issue_lines = RollIssueLineSerializer(
+        many=True,
+        read_only=True,
+    )
+
     class Meta:
         model = Roll
         fields = [
             "id",
             "order_id",
             "parent_roll_id",
+            "issue_lines",
             "style_code",
             "sample_type",
             "supplier_roll_no",

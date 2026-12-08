@@ -1,8 +1,6 @@
+
 import React, { useState } from 'react';
-import { createUserWithEmailAndPassword } from 'firebase/auth';
-import { doc, setDoc } from 'firebase/firestore';
-import { auth, db } from '../lib/firebase';
-import { User } from '../types';
+import { apiRequest } from '../lib/apiClient';
 import { Eye, EyeOff } from 'lucide-react';
 
 export default function RegistrationForm({ onBack }: { onBack: () => void }) {
@@ -20,17 +18,22 @@ export default function RegistrationForm({ onBack }: { onBack: () => void }) {
     setError(null);
 
     try {
-      const userCredential = await createUserWithEmailAndPassword(auth, email, password);
-      const userData: User = {
-        uid: userCredential.user.uid,
-        email: email,
-        displayName: displayName,
-        roles: ['PENDING'],
-      };
-      await setDoc(doc(db, 'users', userCredential.user.uid), userData);
+      await apiRequest('/accounts/register/', {
+        method: 'POST',
+        body: JSON.stringify({
+          email: email.trim().toLowerCase(),
+          display_name: displayName.trim(),
+          password,
+        }),
+      });
+
       setSuccess(true);
-    } catch (err: any) {
-      setError(err.message || 'Failed to create account.');
+    } catch (err: unknown) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Failed to create account.'
+      );
     } finally {
       setLoading(false);
     }
@@ -39,9 +42,19 @@ export default function RegistrationForm({ onBack }: { onBack: () => void }) {
   if (success) {
     return (
       <div className="w-full space-y-4 text-center">
-        <div className="text-emerald-500 font-black text-2xl">Access Requested</div>
-        <p className="text-slate-500 text-sm">Your account has been created with 'PENDING' access. An administrator must approve your role.</p>
-        <button onClick={onBack} className="w-full bg-slate-900 text-white rounded-2xl py-3 font-bold text-xs uppercase tracking-widest">Back to Login</button>
+        <div className="text-emerald-500 font-black text-2xl">
+          Access Requested
+        </div>
+        <p className="text-slate-500 text-sm">
+          Your account has been created with 'PENDING' access.
+          An administrator must approve your role.
+        </p>
+        <button
+          onClick={onBack}
+          className="w-full bg-slate-900 text-white rounded-2xl py-3 font-bold text-xs uppercase tracking-widest"
+        >
+          Back to Login
+        </button>
       </div>
     );
   }
@@ -49,17 +62,43 @@ export default function RegistrationForm({ onBack }: { onBack: () => void }) {
   return (
     <form onSubmit={handleSubmit} className="w-full space-y-4">
       <div className="space-y-1.5 text-left">
-        <label className="text-[10px] font-black uppercase text-slate-400 ml-3 tracking-widest">Display Name</label>
-        <input type="text" required value={displayName} onChange={e => setDisplayName(e.target.value)} className="w-full bg-slate-50 border border-slate-200 rounded-2xl px-4 py-3 text-sm focus:ring-2 focus:ring-indigo-600 outline-none" />
+        <label className="text-[10px] font-black uppercase text-slate-400 ml-3 tracking-widest">
+          Display Name
+        </label>
+        <input
+          type="text"
+          required
+          value={displayName}
+          onChange={e => setDisplayName(e.target.value)}
+          className="w-full bg-slate-50 border border-slate-200 rounded-2xl px-4 py-3 text-sm focus:ring-2 focus:ring-indigo-600 outline-none"
+        />
       </div>
+
       <div className="space-y-1.5 text-left">
-        <label className="text-[10px] font-black uppercase text-slate-400 ml-3 tracking-widest">Email</label>
-        <input type="email" required value={email} onChange={e => setEmail(e.target.value)} className="w-full bg-slate-50 border border-slate-200 rounded-2xl px-4 py-3 text-sm focus:ring-2 focus:ring-indigo-600 outline-none" />
+        <label className="text-[10px] font-black uppercase text-slate-400 ml-3 tracking-widest">
+          Email
+        </label>
+        <input
+          type="email"
+          required
+          value={email}
+          onChange={e => setEmail(e.target.value)}
+          className="w-full bg-slate-50 border border-slate-200 rounded-2xl px-4 py-3 text-sm focus:ring-2 focus:ring-indigo-600 outline-none"
+        />
       </div>
+
       <div className="space-y-1.5 text-left">
-        <label className="text-[10px] font-black uppercase text-slate-400 ml-3 tracking-widest">Password</label>
+        <label className="text-[10px] font-black uppercase text-slate-400 ml-3 tracking-widest">
+          Password
+        </label>
         <div className="relative">
-          <input type={showPassword ? 'text' : 'password'} required value={password} onChange={e => setPassword(e.target.value)} className="w-full bg-slate-50 border border-slate-200 rounded-2xl pl-4 pr-11 py-3 text-sm focus:ring-2 focus:ring-indigo-600 outline-none" />
+          <input
+            type={showPassword ? 'text' : 'password'}
+            required
+            value={password}
+            onChange={e => setPassword(e.target.value)}
+            className="w-full bg-slate-50 border border-slate-200 rounded-2xl pl-4 pr-11 py-3 text-sm focus:ring-2 focus:ring-indigo-600 outline-none"
+          />
           <button
             type="button"
             onClick={() => setShowPassword(prev => !prev)}
@@ -70,11 +109,28 @@ export default function RegistrationForm({ onBack }: { onBack: () => void }) {
           </button>
         </div>
       </div>
-      {error && <div className="text-rose-500 text-xs font-bold text-center">{error}</div>}
-      <button disabled={loading} type="submit" className="w-full bg-indigo-600 text-white rounded-2xl py-3 font-bold text-xs uppercase tracking-widest hover:bg-indigo-700 transition-all cursor-pointer">
+
+      {error && (
+        <div className="text-rose-500 text-xs font-bold text-center">
+          {error}
+        </div>
+      )}
+
+      <button
+        disabled={loading}
+        type="submit"
+        className="w-full bg-indigo-600 text-white rounded-2xl py-3 font-bold text-xs uppercase tracking-widest hover:bg-indigo-700 transition-all cursor-pointer"
+      >
         {loading ? 'Requesting...' : 'Request Access'}
       </button>
-      <button type="button" onClick={onBack} className="w-full text-slate-400 hover:text-slate-600 font-bold text-xs uppercase tracking-widest">Back to Login</button>
+
+      <button
+        type="button"
+        onClick={onBack}
+        className="w-full text-slate-400 hover:text-slate-600 font-bold text-xs uppercase tracking-widest"
+      >
+        Back to Login
+      </button>
     </form>
   );
 }

@@ -9,6 +9,7 @@ from rest_framework.test import APIClient
 from accounts.models import User, Role, UserRoleAccess
 from orders.models import Order
 from .models import Roll, RollStockMovement
+from cutting.models import CutPlan, CutPlanRoll
 
 
 class RollInwardAPITests(TestCase):
@@ -525,3 +526,154 @@ class RollInwardAPITests(TestCase):
 
         movement = RollStockMovement.objects.get()
         self.assertEqual(movement.actor, self.admin)
+    def test_available_roll_can_be_issued_with_audit(self):
+        roll = self.create_roll()
+        self.client.force_authenticate(user=self.store)
+
+        response = self.client.post(
+            f"{self.url}{roll.id}/fabric-issue-toggle/",
+            {},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        roll.refresh_from_db()
+        self.assertEqual(roll.status, Roll.Status.ISSUED)
+
+        movement = RollStockMovement.objects.get()
+        self.assertEqual(
+            movement.movement_type,
+            RollStockMovement.MovementType.ISSUE,
+        )
+        self.assertEqual(movement.quantity_delta, Decimal("0.00"))
+        self.assertEqual(movement.before_yards, Decimal("120.50"))
+        self.assertEqual(movement.after_yards, Decimal("120.50"))
+        self.assertEqual(movement.actor, self.store)
+
+    def test_issued_roll_can_be_returned_with_audit(self):
+        roll = self.create_roll()
+        roll.status = Roll.Status.ISSUED
+        roll.save(update_fields=["status"])
+
+        self.client.force_authenticate(user=self.store)
+
+        response = self.client.post(
+            f"{self.url}{roll.id}/fabric-issue-toggle/",
+            {},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        roll.refresh_from_db()
+        self.assertEqual(roll.status, Roll.Status.AVAILABLE)
+
+        movement = RollStockMovement.objects.get()
+        self.assertEqual(
+            movement.movement_type,
+            RollStockMovement.MovementType.RETURN,
+        )
+        self.assertEqual(movement.quantity_delta, Decimal("0.00"))
+        self.assertEqual(movement.before_yards, Decimal("120.50"))
+        self.assertEqual(movement.after_yards, Decimal("120.50"))
+        self.assertEqual(movement.actor, self.store)
+
+    def test_roll_cannot_be_returned_while_in_active_cut_plan(self):
+        roll = self.create_roll()
+        roll.status = Roll.Status.ISSUED
+        roll.save(update_fields=["status"])
+
+        plan = CutPlan.objects.create(
+            order=self.order,
+            mrn_no="MRN-TEST-001",
+            planned_by=self.admin,
+            created_by=self.admin,
+            status=CutPlan.Status.IN_PROGRESS,
+        )
+
+        CutPlanRoll.objects.create(
+            cut_plan=plan,
+            roll=roll,
+            roll_id_snapshot=roll.id,
+            factory_roll_no_snapshot=roll.factory_roll_no,
+            style_code=roll.style_code,
+        )
+
+        self.client.force_authenticate(user=self.store)
+
+        response = self.client.post(
+            f"{self.url}{roll.id}/fabric-issue-toggle/",
+            {},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+
+        roll.refresh_from_db()
+        self.assertEqual(roll.status, Roll.Status.ISSUED)
+        self.assertEqual(RollStockMovement.objects.count(), 0)
+
+    def test_shared_roll_cannot_use_regular_issue_toggle(self):
+        roll = self.create_roll()
+        roll.is_shared = True
+        roll.save(update_fields=["is_shared"])
+
+        self.client.force_authenticate(user=self.store)
+
+        response = self.client.post(
+            f"{self.url}{roll.id}/fabric-issue-toggle/",
+            {},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(RollStockMovement.objects.count(), 0)
+
+    def test_store_view_only_cannot_toggle_fabric_issue(self):
+        roll = self.create_roll()
+        self.client.force_authenticate(user=self.store_viewer)
+
+        response = self.client.post(
+            f"{self.url}{roll.id}/fabric-issue-toggle/",
+            {},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 403)
+
+        roll.refresh_from_db()
+        self.assertEqual(roll.status, Roll.Status.AVAILABLE)
+        self.assertEqual(RollStockMovement.objects.count(), 0)
+
+    def test_merchandiser_cannot_toggle_fabric_issue(self):
+        roll = self.create_roll()
+        self.client.force_authenticate(user=self.merch)
+
+        response = self.client.post(
+            f"{self.url}{roll.id}/fabric-issue-toggle/",
+            {},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 403)
+
+        roll.refresh_from_db()
+        self.assertEqual(roll.status, Roll.Status.AVAILABLE)
+        self.assertEqual(RollStockMovement.objects.count(), 0)
+
+    def test_cut_roll_cannot_use_regular_issue_toggle(self):
+        roll = self.create_roll()
+        roll.status = Roll.Status.CUT
+        roll.save(update_fields=["status"])
+
+        self.client.force_authenticate(user=self.store)
+
+        response = self.client.post(
+            f"{self.url}{roll.id}/fabric-issue-toggle/",
+            {},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(RollStockMovement.objects.count(), 0)

@@ -21,6 +21,7 @@
     "firebase": "^12.12.1",
     "firebase-admin": "^14.5.0",
     "html5-qrcode": "^2.3.8",
+    "http-proxy-middleware": "^4.2.2",
     "jsbarcode": "^3.12.3",
     "jspdf": "^4.2.1",
     "jspdf-autotable": "^5.0.8",

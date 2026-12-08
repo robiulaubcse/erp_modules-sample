@@ -1,4 +1,5 @@
 import express from "express";
+import { createProxyMiddleware } from "http-proxy-middleware";
 import path from "path";
 import fs from "fs";
 import { createServer as createViteServer } from "vite";
@@ -39,7 +40,20 @@ function isStaticAssetRequest(reqPath: string): boolean {
 export async function createServer() {
   const PORT = Number(process.env.PORT) || 3000;
 
+  // Django Authentication API Proxy
+// Keep this BEFORE express.json() so the request body remains untouched.
+  app.use(
+    "/api/accounts",
+    createProxyMiddleware({
+      target: "http://127.0.0.1:8000",
+      changeOrigin: true,
+      pathRewrite: (path) => `/api/accounts${path}`,
+    })
+  );
+
+  // Parse JSON bodies for the remaining Express API routes
   app.use(express.json());
+
   app.use("/api/drive/file", express.raw({ type: "application/octet-stream", limit: "4500kb" }));
 
   // API Routes delegating to Vercel-compatible serverless functions

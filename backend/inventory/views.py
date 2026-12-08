@@ -13,12 +13,262 @@ from rest_framework.response import Response
 
 from orders.services import has_order_permission, is_order_admin
 
-from .models import Roll, RollStockMovement
+from cutting.models import CutPlan, CutPlanRoll
+from .models import Roll, RollIssueLine, RollStockMovement
+
 from .serializers import (
     RollSerializer,
     RollUpdateSerializer,
     RollStockAdjustmentSerializer,
+    RollIssueLineSerializer,
 )
+
+from django.db import models
+def has_fabric_issue_view_permission(user):
+    return (
+        is_order_admin(user)
+        or has_order_permission(user, "STORE", "VIEW")
+        or has_order_permission(user, "FABRIC_ISSUE", "VIEW")
+    )
+
+
+def has_fabric_issue_edit_permission(user):
+    return (
+        is_order_admin(user)
+        or has_order_permission(user, "STORE", "EDIT")
+        or has_order_permission(user, "FABRIC_ISSUE", "EDIT")
+    )
+
+
+def has_active_cut_plan(roll):
+    return CutPlanRoll.objects.filter(
+        roll=roll,
+        cut_plan__status__in=[
+            CutPlan.Status.PLANNED,
+            CutPlan.Status.IN_PROGRESS,
+        ],
+    ).exists()
+
+class SharedIssueLineCreateView(generics.GenericAPIView):
+    permission_classes = [CanUseAccountAPI]
+
+    def post(self, request, pk):
+        user = request.user
+
+        if not has_fabric_issue_edit_permission(user):
+            raise PermissionDenied(
+                "You do not have permission to issue shared fabric."
+            )
+
+        style_code = str(request.data.get("style_code", "")).strip()
+        reference_no = str(request.data.get("reference_no", "")).strip()
+        planned_yards_value = request.data.get("planned_yards")
+
+        if not style_code:
+            raise ValidationError({
+                "style_code": "Style Code is required."
+            })
+
+        from orders.models import Order
+
+        if not Order.objects.filter(
+            style_code__iexact=style_code,
+            status=Order.Status.ACTIVE,
+        ).exists():
+            raise ValidationError({
+                "style_code": "No active Order exists for this Style Code."
+            })
+
+        planned_yards = None
+
+        if planned_yards_value not in (None, ""):
+            try:
+                planned_yards = Decimal(str(planned_yards_value))
+            except Exception:
+                raise ValidationError({
+                    "planned_yards": "Enter a valid number."
+                })
+
+            if not planned_yards.is_finite() or planned_yards <= 0:
+                raise ValidationError({
+                    "planned_yards": "Planned Yards must be positive."
+                })
+
+        with transaction.atomic():
+            roll = get_object_or_404(
+                Roll.objects.select_for_update(),
+                pk=pk,
+            )
+
+            if roll.current_yards <= 0:
+                raise ValidationError({
+                    "roll": "Cannot issue a shared line for a roll with no remaining yards."
+                })
+
+            existing_reserved = (
+                RollIssueLine.objects.filter(
+                    roll=roll,
+                    is_cut=False,
+                    planned_yards__isnull=False,
+                ).aggregate(
+                    total=models.Sum("planned_yards")
+                )["total"] or Decimal("0.00")
+            )
+
+            if (
+                planned_yards is not None
+                and existing_reserved + planned_yards > roll.current_yards
+            ):
+                raise ValidationError({
+                    "planned_yards": (
+                        "Total planned yards cannot exceed the roll's remaining stock."
+                    )
+                })
+
+            line = RollIssueLine.objects.create(
+                roll=roll,
+                roll_id_snapshot=roll.id,
+                style_code=style_code,
+                reference_no=reference_no,
+                planned_yards=planned_yards,
+                issued_by=(
+                    user.display_name
+                    or user.email
+                    or str(user.pk)
+                ),
+                issued_at=timezone.now(),
+            )
+
+            roll.is_shared = True
+
+            if roll.status != Roll.Status.CUT:
+                roll.status = Roll.Status.AVAILABLE
+
+            roll.save(update_fields=[
+                "is_shared",
+                "status",
+                "updated_at",
+            ])
+
+        return Response(
+            {
+                "message": "Shared issue line created successfully.",
+                "issue_line": RollIssueLineSerializer(line).data,
+            },
+            status=201,
+        )
+
+class SharedIssueLineDeleteView(generics.GenericAPIView):
+    permission_classes = [CanUseAccountAPI]
+
+    def delete(self, request, pk, line_id):
+        if not has_fabric_issue_edit_permission(request.user):
+            raise PermissionDenied(
+                "You do not have permission to remove shared issue lines."
+            )
+
+        with transaction.atomic():
+            roll = get_object_or_404(
+                Roll.objects.select_for_update(),
+                pk=pk,
+            )
+
+            line = get_object_or_404(
+                RollIssueLine.objects.select_for_update(),
+                pk=line_id,
+                roll=roll,
+            )
+
+            if line.is_cut:
+                raise ValidationError(
+                    "A completed issue line cannot be removed."
+                )
+
+            line.delete()
+
+            remaining_lines = RollIssueLine.objects.filter(
+                roll=roll,
+                is_cut=False,
+            ).exists()
+
+            if not remaining_lines:
+                roll.is_shared = False
+                roll.save(update_fields=["is_shared", "updated_at"])
+
+        return Response(
+            {"message": "Shared issue line removed successfully."},
+            status=200,
+        )
+
+class FabricIssueStatusToggleView(generics.GenericAPIView):
+    permission_classes = [CanUseAccountAPI]
+
+    def post(self, request, pk):
+        user = request.user
+
+        if not has_fabric_issue_edit_permission(user):
+            raise PermissionDenied(
+                "You do not have permission to issue or return fabric."
+            )
+
+        with transaction.atomic():
+            roll = get_object_or_404(
+                Roll.objects.select_for_update(),
+                pk=pk,
+            )
+
+            if roll.is_shared:
+                raise ValidationError({
+                    "roll": (
+                        "Shared rolls must be managed through shared issue lines."
+                    )
+                })
+
+            before_yards = roll.current_yards
+
+            if roll.status == Roll.Status.AVAILABLE:
+                new_status = Roll.Status.ISSUED
+                movement_type = RollStockMovement.MovementType.ISSUE
+                reason = "Fabric issued to production"
+
+            elif roll.status == Roll.Status.ISSUED:
+                if has_active_cut_plan(roll):
+                    raise ValidationError({
+                        "roll": (
+                            "Cannot return roll while it is assigned to an active Cut Plan."
+                        )
+                    })
+
+                new_status = Roll.Status.AVAILABLE
+                movement_type = RollStockMovement.MovementType.RETURN
+                reason = "Fabric returned to Store"
+
+            else:
+                raise ValidationError({
+                    "status": (
+                        f'Roll status "{roll.status}" cannot be toggled.'
+                    )
+                })
+
+            roll.status = new_status
+            roll.save(update_fields=["status", "updated_at"])
+
+            RollStockMovement.objects.create(
+                roll=roll,
+                roll_id_snapshot=roll.id,
+                factory_roll_no_snapshot=roll.factory_roll_no,
+                movement_type=movement_type,
+                quantity_delta=Decimal("0.00"),
+                before_yards=before_yards,
+                after_yards=before_yards,
+                reason=reason,
+                actor=user,
+            )
+
+        return Response({
+            "message": f"Roll status changed to {new_status}.",
+            "status": new_status,
+        })
 
 
 class RollListCreateView(generics.ListCreateAPIView):
@@ -28,10 +278,7 @@ class RollListCreateView(generics.ListCreateAPIView):
     def check_store_view_permission(self):
         user = self.request.user
 
-        if not (
-            is_order_admin(user)
-            or has_order_permission(user, "STORE", "VIEW")
-        ):
+        if not has_fabric_issue_view_permission(user):
             raise PermissionDenied(
                 "You do not have permission to view Fabric Rolls."
             )
@@ -114,10 +361,7 @@ class RollDetailView(generics.RetrieveUpdateAPIView):
     def check_store_view_permission(self):
         user = self.request.user
 
-        if not (
-            is_order_admin(user)
-            or has_order_permission(user, "STORE", "VIEW")
-        ):
+        if not has_fabric_issue_view_permission(user):
             raise PermissionDenied(
                 "You do not have permission to view Fabric Rolls."
             )
