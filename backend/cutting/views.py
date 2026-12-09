@@ -76,6 +76,7 @@ class CutPlanCreateView(APIView):
                 Roll.objects
                 .select_for_update()
                 .filter(id__in=data["roll_ids"])
+                .order_by("id")
             )
 
             rolls_by_id = {
@@ -400,273 +401,6 @@ class CutPlanCompleteView(APIView):
                 Roll.objects
                 .select_for_update()
                 .filter(id__in=roll_ids)
-            )
-
-            rolls_by_id = {
-                roll.id: roll
-                for roll in locked_rolls
-            }
-
-            remaining_needed = (
-                (plan.marker_length or Decimal("0.00"))
-                * plan.lay_count
-            )
-
-            total_consumption = Decimal("0.00")
-            completed_entries = []
-
-            for entry in entries:
-
-                roll = rolls_by_id.get(entry.roll_id)
-
-                # A deleted roll retains its historical snapshot.
-                if roll is None:
-                    entry.is_cut = True
-                    completed_entries.append(entry)
-                    continue
-
-                before_yards = roll.current_yards
-
-                planned_consumption = min(
-                    before_yards,
-                    remaining_needed,
-                )
-
-                remaining_needed -= planned_consumption
-
-                adjustment = adjustments.get(entry.id, {})
-
-                rejected_yards = adjustment.get(
-                    "rejected_yards",
-                    Decimal("0.00"),
-                )
-
-                if rejected_yards > before_yards:
-                    raise ValidationError({
-                        "roll_adjustments": (
-                            f"Rejected yards exceed available yards "
-                            f"for roll {roll.factory_roll_no}."
-                        )
-                    })
-
-                expected_leftover = max(
-                    Decimal("0.00"),
-                    before_yards
-                    - planned_consumption
-                    - rejected_yards,
-                )
-
-                leftover_yards = adjustment.get(
-                    "leftover_yards",
-                    expected_leftover,
-                )
-
-                if leftover_yards > before_yards:
-                    raise ValidationError({
-                        "roll_adjustments": (
-                            f"Leftover yards cannot exceed current "
-                            f"yards for roll {roll.factory_roll_no}."
-                        )
-                    })
-
-                actual_consumption = max(
-                    Decimal("0.00"),
-                    before_yards - leftover_yards,
-                )
-
-                variance = (
-                    actual_consumption
-                    - (entry.planned_yards or Decimal("0.00"))
-                )
-
-                entry.consumed_yards = actual_consumption
-                entry.rejected_yards = rejected_yards
-                entry.leftover_yards = leftover_yards
-                entry.variance_yards = variance
-                entry.is_cut = True
-
-                completed_entries.append(entry)
-                total_consumption += actual_consumption
-
-                # Update stock only when the balance changes.
-                if actual_consumption > 0:
-
-                    roll.current_yards = leftover_yards
-
-                    if leftover_yards < Decimal("0.10"):
-                        roll.status = Roll.Status.CUT
-                    else:
-                        roll.status = Roll.Status.AVAILABLE
-
-                    if roll.reserved_by_plan == plan.mrn_no:
-                        roll.reserved_by_plan = None
-
-                    roll.save(
-                        update_fields=[
-                            "current_yards",
-                            "status",
-                            "reserved_by_plan",
-                            "updated_at",
-                        ]
-                    )
-
-                    RollStockMovement.objects.create(
-                        roll=roll,
-                        roll_id_snapshot=roll.id,
-                        factory_roll_no_snapshot=(
-                            roll.factory_roll_no
-                        ),
-                        movement_type=(
-                            RollStockMovement.MovementType.CONSUMPTION
-                        ),
-                        quantity_delta=-actual_consumption,
-                        before_yards=before_yards,
-                        after_yards=leftover_yards,
-                        reason=(
-                            f"Cutting consumption for "
-                            f"MRN {plan.mrn_no}"
-                        ),
-                        actor=request.user,
-                    )
-
-                else:
-                    # A selected roll with zero consumption
-                    # must still be released if reserved.
-                    if roll.reserved_by_plan == plan.mrn_no:
-                        roll.reserved_by_plan = None
-                        roll.save(
-                            update_fields=[
-                                "reserved_by_plan",
-                                "updated_at",
-                            ]
-                        )
-
-            if remaining_needed > 0:
-                raise ValidationError({
-                    "fabric": (
-                        f"Insufficient physical fabric to complete "
-                        f"this plan. Remaining required: "
-                        f"{remaining_needed} yards."
-                    )
-                })
-
-            CutPlanRoll.objects.bulk_update(
-                completed_entries,
-                [
-                    "consumed_yards",
-                    "rejected_yards",
-                    "leftover_yards",
-                    "variance_yards",
-                    "is_cut",
-                    "updated_at",
-                ],
-            )
-
-            # Mark matching issue records as cut.
-            for entry in entries:
-                if entry.roll_id_snapshot:
-                    RollIssueLine.objects.filter(
-                        roll_id_snapshot=entry.roll_id_snapshot,
-                        style_code__iexact=entry.style_code,
-                        cut_plan_id=plan.mrn_no,
-                        is_cut=False,
-                    ).update(is_cut=True)
-
-            plan.status = CutPlan.Status.COMPLETED
-            plan.completed_at = timezone.now()
-            plan.consumption = total_consumption
-
-            plan.save(
-                update_fields=[
-                    "status",
-                    "completed_at",
-                    "consumption",
-                    "updated_at",
-                ]
-            )
-
-        return Response(
-            {
-                "id": str(plan.id),
-                "mrn_no": plan.mrn_no,
-                "status": plan.status,
-                "consumption": str(plan.consumption),
-                "completed_at": plan.completed_at,
-                "message": "Cutting job completed successfully.",
-            },
-            status=status.HTTP_200_OK,
-        )
-
-
-class CutPlanCompleteView(APIView):
-    permission_classes = [CanUseAccountAPI]
-
-    def post(self, request, plan_id):
-
-        if not can_complete_cut_job(request.user):
-            raise PermissionDenied(
-                "You do not have permission to complete cutting jobs."
-            )
-
-        serializer = CutPlanCompleteSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-
-        adjustments = {
-            item["roll_entry_id"]: item
-            for item in serializer.validated_data["roll_adjustments"]
-        }
-
-        with transaction.atomic():
-
-            try:
-                plan = (
-                    CutPlan.objects
-                    .select_for_update()
-                    .get(id=plan_id)
-                )
-            except CutPlan.DoesNotExist:
-                raise ValidationError(
-                    {"plan_id": "Cut plan was not found."}
-                )
-
-            if plan.status != CutPlan.Status.IN_PROGRESS:
-                raise ValidationError(
-                    "Only IN_PROGRESS cut plans can be completed."
-                )
-
-            entries = list(
-                CutPlanRoll.objects
-                .filter(cut_plan=plan)
-                .order_by("created_at", "id")
-            )
-
-            if not entries:
-                raise ValidationError(
-                    "This cut plan has no roll entries."
-                )
-
-            entry_ids = {entry.id for entry in entries}
-
-            unknown_ids = set(adjustments.keys()) - entry_ids
-
-            if unknown_ids:
-                raise ValidationError({
-                    "roll_adjustments": (
-                        "One or more roll entries do not belong "
-                        "to this cut plan."
-                    )
-                })
-
-            roll_ids = [
-                entry.roll_id
-                for entry in entries
-                if entry.roll_id is not None
-            ]
-
-            locked_rolls = (
-                Roll.objects
-                .select_for_update()
-                .filter(id__in=roll_ids)
                 .order_by("id")
             )
 
@@ -880,15 +614,34 @@ class CutPlanCompleteView(APIView):
                 ],
             )
 
-            # Mark matching issue records as cut.
+            # Mark only the first uncut issue line matching roll and style.
             for entry in entries:
-                if entry.roll_id_snapshot:
-                    RollIssueLine.objects.filter(
+                if not entry.roll_id_snapshot:
+                    continue
+
+                target_style = (entry.style_code or "").strip().upper()
+
+                issue_lines = (
+                    RollIssueLine.objects.select_for_update()
+                    .filter(
                         roll_id_snapshot=entry.roll_id_snapshot,
-                        style_code__iexact=entry.style_code,
-                        cut_plan_id=plan.mrn_no,
                         is_cut=False,
-                    ).update(is_cut=True)
+                    )
+                    .order_by("issued_at", "id")
+                )
+
+                for issue_line in issue_lines:
+                    issue_style = (
+                        issue_line.style_code or ""
+                    ).strip().upper()
+
+                    if issue_style == target_style:
+                        issue_line.is_cut = True
+                        issue_line.cut_plan_id = str(plan.id)
+                        issue_line.save(
+                            update_fields=["is_cut", "cut_plan_id"]
+                        )
+                        break
 
             plan.status = CutPlan.Status.COMPLETED
             plan.completed_at = timezone.now()

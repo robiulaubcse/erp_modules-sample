@@ -8,9 +8,8 @@ from rest_framework.test import APIClient
 
 from accounts.models import User, Role, UserRoleAccess
 from orders.models import Order
-from .models import Roll, RollStockMovement
+from .models import Roll, RollIssueLine, RollStockMovement
 from cutting.models import CutPlan, CutPlanRoll
-
 
 class RollInwardAPITests(TestCase):
 
@@ -21,11 +20,13 @@ class RollInwardAPITests(TestCase):
         self.store = self.create_user("store01")
         self.store_viewer = self.create_user("storeviewer")
         self.merch = self.create_user("merch01")
+        self.fabric_issue = self.create_user("fabricissue01")
 
         self.grant(self.admin, "ADMIN", "EDIT")
         self.grant(self.store, "STORE", "EDIT")
         self.grant(self.store_viewer, "STORE", "VIEW")
         self.grant(self.merch, "MERCHANDISER", "EDIT")
+        self.grant(self.fabric_issue, "FABRIC_ISSUE", "EDIT")
 
         self.order = Order.objects.create(
             po_number="PO-INV-001",
@@ -677,3 +678,178 @@ class RollInwardAPITests(TestCase):
 
         self.assertEqual(response.status_code, 400)
         self.assertEqual(RollStockMovement.objects.count(), 0)
+
+    def test_shared_roll_allows_multiple_issue_lines_for_same_style(self):
+        roll = self.create_roll()
+        self.client.force_authenticate(user=self.store)
+
+        url = f"{self.url}{roll.id}/shared-issue-lines/"
+
+        first_response = self.client.post(
+            url,
+            {
+                "style_code": self.order.style_code,
+                "reference_no": "REF-001",
+                "planned_yards": "20.00",
+            },
+            format="json",
+        )
+
+        second_response = self.client.post(
+            url,
+            {
+                "style_code": self.order.style_code,
+                "reference_no": "REF-002",
+                "planned_yards": "15.00",
+            },
+            format="json",
+        )
+
+        self.assertEqual(first_response.status_code, 201)
+        self.assertEqual(second_response.status_code, 201)
+
+        self.assertEqual(
+            RollIssueLine.objects.filter(roll=roll).count(),
+            2,
+        )
+
+        roll.refresh_from_db()
+        self.assertTrue(roll.is_shared)
+
+    def test_shared_roll_rejects_issue_lines_exceeding_available_yards(self):
+        roll = self.create_roll()
+        self.client.force_authenticate(user=self.store)
+
+        url = f"{self.url}{roll.id}/shared-issue-lines/"
+
+        first_response = self.client.post(
+            url,
+            {
+                "style_code": self.order.style_code,
+                "reference_no": "REF-001",
+                "planned_yards": "80.00",
+            },
+            format="json",
+        )
+
+        second_response = self.client.post(
+            url,
+            {
+                "style_code": self.order.style_code,
+                "reference_no": "REF-002",
+                "planned_yards": "50.00",
+            },
+            format="json",
+        )
+
+        self.assertEqual(first_response.status_code, 201)
+        self.assertEqual(second_response.status_code, 400)
+
+        self.assertEqual(
+            RollIssueLine.objects.filter(roll=roll).count(),
+            1,
+        )
+
+    def test_shared_roll_can_delete_pending_issue_line(self):
+        roll = self.create_roll()
+        self.client.force_authenticate(user=self.store)
+
+        url = f"{self.url}{roll.id}/shared-issue-lines/"
+
+        for reference in ["REF-001", "REF-002"]:
+            response = self.client.post(
+                url,
+                {
+                    "style_code": self.order.style_code,
+                    "reference_no": reference,
+                    "planned_yards": "20.00",
+                },
+                format="json",
+            )
+            self.assertEqual(response.status_code, 201)
+
+        line = RollIssueLine.objects.filter(roll=roll).first()
+
+        delete_response = self.client.delete(
+            f"{url}{line.id}/"
+        )
+
+        self.assertEqual(delete_response.status_code, 200)
+        self.assertEqual(
+            RollIssueLine.objects.filter(roll=roll).count(),
+            1,
+        )
+
+        roll.refresh_from_db()
+        self.assertTrue(roll.is_shared)
+
+    def test_shared_roll_cannot_delete_cut_issue_line(self):
+        roll = self.create_roll()
+        self.client.force_authenticate(user=self.store)
+
+        url = f"{self.url}{roll.id}/shared-issue-lines/"
+
+        create_response = self.client.post(
+            url,
+            {
+                "style_code": self.order.style_code,
+                "reference_no": "REF-001",
+                "planned_yards": "20.00",
+            },
+            format="json",
+        )
+
+        self.assertEqual(create_response.status_code, 201)
+
+        line = RollIssueLine.objects.get(roll=roll)
+        line.is_cut = True
+        line.save(update_fields=["is_cut"])
+
+        delete_response = self.client.delete(
+            f"{url}{line.id}/"
+        )
+
+        self.assertEqual(delete_response.status_code, 400)
+        self.assertTrue(
+            RollIssueLine.objects.filter(pk=line.pk).exists()
+        )
+
+    def test_fabric_issue_edit_can_create_shared_issue_line(self):
+        roll = self.create_roll()
+        self.client.force_authenticate(user=self.fabric_issue)
+
+        response = self.client.post(
+            f"{self.url}{roll.id}/shared-issue-lines/",
+            {
+                "style_code": self.order.style_code,
+                "reference_no": "FABRIC-REF-001",
+                "planned_yards": "25.00",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(
+            RollIssueLine.objects.filter(roll=roll).count(),
+            1,
+        )
+
+    def test_store_viewer_cannot_create_shared_issue_line(self):
+        roll = self.create_roll()
+        self.client.force_authenticate(user=self.store_viewer)
+
+        response = self.client.post(
+            f"{self.url}{roll.id}/shared-issue-lines/",
+            {
+                "style_code": self.order.style_code,
+                "reference_no": "VIEWER-REF-001",
+                "planned_yards": "25.00",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(
+            RollIssueLine.objects.filter(roll=roll).count(),
+            0,
+        )

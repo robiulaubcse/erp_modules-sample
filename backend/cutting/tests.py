@@ -13,7 +13,7 @@ from accounts.models import (
     UserRoleAccess,
 )
 from orders.models import Order
-from inventory.models import Roll, RollStockMovement
+from inventory.models import Roll, RollIssueLine, RollStockMovement
 
 from .models import CutPlan, CutPlanRoll
 from .services import (
@@ -1199,3 +1199,62 @@ class CutJobLifecycleAPITests(TestCase):
             RollStockMovement.objects.count(),
             0,
         )
+
+    def test_completion_marks_only_first_matching_shared_issue_line(self):
+        self.roll.is_shared = True
+        self.roll.save(update_fields=["is_shared"])
+
+        issued_at = timezone.now()
+
+        first_line = RollIssueLine.objects.create(
+            roll=self.roll,
+            roll_id_snapshot=self.roll.id,
+            style_code=self.entry.style_code,
+            reference_no="REF-001",
+            planned_yards=Decimal("50.00"),
+            issued_by=self.planner,
+            issued_at=issued_at,
+        )
+
+        second_line = RollIssueLine.objects.create(
+            roll=self.roll,
+            roll_id_snapshot=self.roll.id,
+            style_code=self.entry.style_code,
+            reference_no="REF-002",
+            planned_yards=Decimal("50.00"),
+            issued_by=self.planner,
+            issued_at=issued_at,
+        )
+
+        other_style_line = RollIssueLine.objects.create(
+            roll=self.roll,
+            roll_id_snapshot=self.roll.id,
+            style_code="OTHER-STYLE",
+            reference_no="REF-003",
+            planned_yards=Decimal("20.00"),
+            issued_by=self.planner,
+            issued_at=issued_at,
+        )
+
+        start_response = self.start_plan()
+        self.assertEqual(start_response.status_code, 200, start_response.data)
+
+        self.client.force_authenticate(user=self.cutter)
+
+        response = self.client.post(
+            self.complete_url,
+            {"roll_adjustments": []},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200, response.data)
+
+        first_line.refresh_from_db()
+        second_line.refresh_from_db()
+        other_style_line.refresh_from_db()
+
+        self.assertTrue(first_line.is_cut)
+        self.assertFalse(second_line.is_cut)
+        self.assertFalse(other_style_line.is_cut)
+
+        self.assertEqual(first_line.cut_plan_id, str(self.plan.id))
